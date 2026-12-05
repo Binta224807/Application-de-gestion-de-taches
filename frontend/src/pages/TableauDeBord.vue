@@ -84,6 +84,60 @@
         </div>
 
 
+        <!-- PROJETS -->
+
+        <section
+            v-if="projectStats.total > 0 || myProjects.length"
+            class="dashboard-section anim-fade-up"
+        >
+
+            <div class="section-head">
+                <h2><FolderKanban :size="19" class="section-icon" /> Projets</h2>
+                <router-link to="/projects" class="section-link">
+                    Tout voir
+                </router-link>
+            </div>
+
+            <div class="project-stats">
+                <span><strong>{{ projectStats.total }}</strong> projets</span>
+                <span><strong>{{ projectStats.active }}</strong> actifs</span>
+                <span><strong>{{ projectStats.preparation }}</strong> en préparation</span>
+                <span
+                    v-if="projectStats.overdue"
+                    class="late"
+                ><strong>{{ projectStats.overdue }}</strong> en retard</span>
+            </div>
+
+            <div v-if="myProjects.length" class="my-projects">
+                <button
+                    v-for="p in myProjects"
+                    :key="p.id"
+                    class="my-project-row"
+                    @click="router.push(`/projects/${p.id}`)"
+                >
+                    <span
+                        class="mp-icon"
+                        :style="{ background: (p.color || '#6366f1') + '22' }"
+                    >{{ p.icon || "📁" }}</span>
+                    <span class="mp-name">{{ p.name }}</span>
+                    <span class="mp-meta">
+                        {{ p.completed_tasks }}/{{ p.total_tasks }} tâches
+                    </span>
+                    <div class="mp-bar">
+                        <span
+                            :style="{
+                                width: p.progress + '%',
+                                background: p.color || 'var(--accent)',
+                            }"
+                        />
+                    </div>
+                    <span class="mp-pct">{{ p.progress }}%</span>
+                </button>
+            </div>
+
+        </section>
+
+
         <!-- TABLE PAR MEMBRE (ADMIN D'ORGANISATION) -->
 
         <section
@@ -208,6 +262,7 @@ import {
     Flame,
     CalendarClock,
     Plus,
+    FolderKanban,
 } from "lucide-vue-next";
 
 const router = useRouter();
@@ -229,6 +284,13 @@ const employeesStats = ref([]);
 const urgentTasks = ref([]);
 const overdueTasks = ref([]);
 const upcomingTasks = ref([]);
+const projectStats = ref({
+    total: 0,
+    active: 0,
+    preparation: 0,
+    overdue: 0,
+});
+const myProjects = ref([]);
 
 import {
     isAdmin,
@@ -289,6 +351,10 @@ const loadDashboard = async () => {
         employeesStats.value = data.employees_stats || [];
 
         upcomingTasks.value = data.upcoming_tasks || [];
+
+        projectStats.value = data.project_stats || projectStats.value;
+
+        myProjects.value = data.my_projects || [];
 
     }
 
@@ -471,6 +537,161 @@ onMounted(() => {
 }
 
 
+/* SECTION PROJETS */
+
+.section-head {
+
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+
+}
+
+.section-head h2 {
+
+    margin-bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+
+}
+
+.section-link {
+
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+    text-decoration: none;
+
+}
+
+.section-link:hover {
+
+    text-decoration: underline;
+
+}
+
+.project-stats {
+
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin: 16px 0;
+    font-size: 13px;
+    color: var(--text);
+
+}
+
+.project-stats strong {
+
+    color: var(--text-h);
+    font-family: var(--display);
+    font-size: 16px;
+
+}
+
+.project-stats .late strong {
+
+    color: var(--danger);
+
+}
+
+.my-projects {
+
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+
+}
+
+.my-project-row {
+
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface-2);
+    font-family: inherit;
+    color: var(--text-h);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.2s;
+
+}
+
+.my-project-row:hover {
+
+    border-color: var(--accent-border);
+
+}
+
+.mp-icon {
+
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    flex-shrink: 0;
+
+}
+
+.mp-name {
+
+    font-size: 13px;
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+}
+
+.mp-meta {
+
+    font-size: 11px;
+    color: var(--text);
+    white-space: nowrap;
+    margin-left: auto;
+
+}
+
+.mp-bar {
+
+    width: 80px;
+    height: 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    flex-shrink: 0;
+
+}
+
+.mp-bar span {
+
+    display: block;
+    height: 100%;
+    border-radius: 6px;
+
+}
+
+.mp-pct {
+
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-h);
+    width: 38px;
+    text-align: right;
+    flex-shrink: 0;
+
+}
+
+
 .employees-table-wrapper {
 
     overflow-x: auto;
@@ -617,6 +838,13 @@ onMounted(() => {
 
         padding: 10px 12px;
         font-size: 13px;
+
+    }
+
+    .mp-meta,
+    .mp-bar {
+
+        display: none;
 
     }
 

@@ -269,6 +269,18 @@ class UserProfile(models.Model):
 # ============================================================
 
 
+class ProjectStatus(models.TextChoices):
+
+    DRAFT = "draft", "Brouillon"
+    PREPARATION = "preparation", "En préparation"
+    READY = "ready", "À démarrer"
+    IN_PROGRESS = "in_progress", "En cours"
+    PAUSED = "paused", "En pause"
+    WAITING = "waiting", "En attente"
+    DONE = "done", "Terminé"
+    ARCHIVED = "archived", "Archivé"
+
+
 class Project(models.Model):
 
     user = models.ForeignKey(
@@ -335,6 +347,118 @@ class Project(models.Model):
 
     )
 
+    # ---------- Cycle de vie ----------
+
+    status = models.CharField(
+
+        max_length=20,
+
+        choices=ProjectStatus.choices,
+
+        default=ProjectStatus.IN_PROGRESS
+    )
+
+    priority = models.CharField(
+
+        max_length=20,
+
+        choices=Priority.choices,
+
+        default=Priority.MEDIUM
+    )
+
+    # ---------- Classification ----------
+
+    category = models.CharField(
+
+        max_length=100,
+
+        blank=True
+    )
+
+    department = models.CharField(
+
+        max_length=100,
+
+        blank=True
+    )
+
+    objectives = models.TextField(
+
+        blank=True
+    )
+
+    notes = models.TextField(
+
+        blank=True
+    )
+
+    decisions = models.TextField(
+
+        blank=True
+    )
+
+    # ---------- Équipe ----------
+
+    lead = models.ForeignKey(
+
+        settings.AUTH_USER_MODEL,
+
+        on_delete=models.SET_NULL,
+
+        related_name="led_projects",
+
+        blank=True,
+
+        null=True
+    )
+
+    members = models.ManyToManyField(
+
+        settings.AUTH_USER_MODEL,
+
+        related_name="member_projects",
+
+        blank=True
+    )
+
+    # ---------- Dates ----------
+
+    planned_start = models.DateField(
+
+        blank=True,
+
+        null=True
+    )
+
+    start_date = models.DateField(
+
+        blank=True,
+
+        null=True
+    )
+
+    deadline = models.DateField(
+
+        blank=True,
+
+        null=True
+    )
+
+    closed_at = models.DateField(
+
+        blank=True,
+
+        null=True
+    )
+
+    # ---------- Modèles réutilisables ----------
+
+    is_template = models.BooleanField(
+
+        default=False
+    )
+
     created_at = models.DateTimeField(
 
         auto_now_add=True
@@ -346,6 +470,40 @@ class Project(models.Model):
         auto_now=True
 
     )
+
+    def save(self, *args, **kwargs):
+
+        from django.utils import timezone as _tz
+
+        today = _tz.localdate()
+
+        # Dates automatiques du cycle de vie
+
+        if (
+            self.status == ProjectStatus.IN_PROGRESS
+            and not self.start_date
+        ):
+
+            self.start_date = today
+
+        if (
+            self.status in (
+                ProjectStatus.DONE,
+                ProjectStatus.ARCHIVED,
+            )
+            and not self.closed_at
+        ):
+
+            self.closed_at = today
+
+        # Compatibilité avec l'ancien flag
+
+        self.is_archived = (
+            self.status == ProjectStatus.ARCHIVED
+        )
+
+        super().save(*args, **kwargs)
+
 
     class Meta:
 
@@ -398,6 +556,20 @@ class Project(models.Model):
 
             (self.completed_tasks / total) * 100
 
+        )
+
+    @property
+    def is_overdue(self):
+
+        from django.utils import timezone as _tz
+
+        return (
+            self.deadline is not None
+            and self.deadline < _tz.localdate()
+            and self.status not in (
+                ProjectStatus.DONE,
+                ProjectStatus.ARCHIVED,
+            )
         )
 
 
@@ -1149,3 +1321,100 @@ class Comment(models.Model):
             f"{self.task.title}"
 
         )
+
+# ============================================================
+# DOCUMENTS DE PROJET
+# ============================================================
+
+
+class ProjectDocument(models.Model):
+
+    project = models.ForeignKey(
+
+        Project,
+
+        on_delete=models.CASCADE,
+
+        related_name="documents"
+    )
+
+    name = models.CharField(
+
+        max_length=255
+    )
+
+    file = models.FileField(
+
+        upload_to="project_docs/%Y/%m/"
+    )
+
+    uploaded_by = models.ForeignKey(
+
+        settings.AUTH_USER_MODEL,
+
+        on_delete=models.SET_NULL,
+
+        related_name="uploaded_documents",
+
+        blank=True,
+
+        null=True
+    )
+
+    created_at = models.DateTimeField(
+
+        auto_now_add=True
+    )
+
+    class Meta:
+
+        ordering = ["-created_at"]
+
+        verbose_name = "Document de projet"
+
+    def __str__(self):
+
+        return self.name
+
+
+# ============================================================
+# COMMENTAIRES DE PROJET
+# ============================================================
+
+
+class ProjectComment(models.Model):
+
+    project = models.ForeignKey(
+
+        Project,
+
+        on_delete=models.CASCADE,
+
+        related_name="comments"
+    )
+
+    user = models.ForeignKey(
+
+        settings.AUTH_USER_MODEL,
+
+        on_delete=models.CASCADE,
+
+        related_name="project_comments"
+    )
+
+    content = models.TextField()
+
+    created_at = models.DateTimeField(
+
+        auto_now_add=True
+    )
+
+    class Meta:
+
+        ordering = ["created_at"]
+
+        verbose_name = "Commentaire de projet"
+
+    def __str__(self):
+
+        return f"Commentaire de {self.user_id} sur projet {self.project_id}"

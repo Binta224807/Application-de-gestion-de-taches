@@ -1,9 +1,13 @@
 <script setup>
-import { ref, onMounted } from "vue";
+import { ref, computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import api from "../services/api";
-import { spaceName } from "../services/space";
-import { FolderKanban, Star, CircleCheck, Plus, X, Trash2 } from "lucide-vue-next";
+import { spaceName, isPersonal, spaceState } from "../services/space";
+import {
+    FolderKanban, Star, CircleCheck, Plus, X, Trash2,
+    Search, LayoutGrid, Clock, Pause, Archive,
+    TriangleAlert, Users,
+} from "lucide-vue-next";
 
 const router = useRouter();
 
@@ -24,6 +28,27 @@ const ICONS = [
     "🎵", "🎬", "📷", "🎮", "⚽", "🏋️", "🧘", "🎁",
 ];
 
+const STATUS = {
+    draft: { label: "Brouillon", color: "#94a3b8" },
+    preparation: { label: "En préparation", color: "#8b5cf6" },
+    ready: { label: "À démarrer", color: "#06b6d4" },
+    in_progress: { label: "En cours", color: "#3b82f6" },
+    paused: { label: "En pause", color: "#f59e0b" },
+    waiting: { label: "En attente", color: "#f97316" },
+    done: { label: "Terminé", color: "#22c55e" },
+    archived: { label: "Archivé", color: "#64748b" },
+};
+
+const statusLabel = (s) => STATUS[s]?.label || s;
+const statusColor = (s) => STATUS[s]?.color || "var(--accent)";
+
+const PRIORITY_LABELS = {
+    low: "Faible", medium: "Moyenne",
+    high: "Élevée", urgent: "Urgente",
+};
+
+// ---------- Création ----------
+
 const showForm = ref(false);
 const saving = ref(false);
 const formError = ref("");
@@ -34,6 +59,137 @@ const form = ref({
     color: COLORS[0],
     icon: ICONS[0],
 });
+
+// ---------- Recherche / filtres ----------
+
+const search = ref("");
+const tab = ref("all");
+const fDepartment = ref("");
+const fLead = ref("");
+const fYear = ref("");
+const ordering = ref("-created");
+
+const TABS = [
+    { key: "all", label: "Tous" },
+    { key: "active", label: "Actifs" },
+    { key: "preparation", label: "En préparation" },
+    { key: "suspended", label: "Suspendus" },
+    { key: "done", label: "Terminés" },
+    { key: "archived", label: "Archivés" },
+    { key: "mine", label: "Mes projets" },
+];
+
+const meId = computed(() => spaceState.user?.id);
+
+const tabFilter = (p) => {
+    switch (tab.value) {
+        case "active":
+            return ["ready", "in_progress"].includes(p.status);
+        case "preparation":
+            return ["draft", "preparation"].includes(p.status);
+        case "suspended":
+            return ["paused", "waiting"].includes(p.status);
+        case "done":
+            return p.status === "done";
+        case "archived":
+            return p.status === "archived";
+        case "mine":
+            return (
+                p.lead === meId.value
+                || (p.members || []).some((m) => m.id === meId.value)
+                || p.user === meId.value
+            );
+        default:
+            return true;
+    }
+};
+
+const departments = computed(() =>
+    [...new Set(projects.value.map((p) => p.department).filter(Boolean))].sort()
+);
+
+const leads = computed(() => {
+    const map = new Map();
+    projects.value.forEach((p) => {
+        if (p.lead && p.lead_username) {
+            map.set(p.lead, p.lead_username);
+        }
+    });
+    return [...map.entries()].map(([id, name]) => ({ id, name }));
+});
+
+const years = computed(() =>
+    [...new Set(
+        projects.value.map((p) => new Date(p.created_at).getFullYear())
+    )].sort((a, b) => b - a)
+);
+
+const filtered = computed(() => {
+    let list = projects.value.filter(tabFilter);
+
+    const q = search.value.trim().toLowerCase();
+    if (q) {
+        list = list.filter((p) =>
+            (p.name || "").toLowerCase().includes(q)
+            || (p.description || "").toLowerCase().includes(q)
+            || (p.objectives || "").toLowerCase().includes(q)
+        );
+    }
+
+    if (fDepartment.value) {
+        list = list.filter((p) => p.department === fDepartment.value);
+    }
+    if (fLead.value) {
+        list = list.filter((p) => String(p.lead) === String(fLead.value));
+    }
+    if (fYear.value) {
+        list = list.filter(
+            (p) => new Date(p.created_at).getFullYear() === Number(fYear.value)
+        );
+    }
+
+    const [field, dir] = ordering.value.startsWith("-")
+        ? [ordering.value.slice(1), -1]
+        : [ordering.value, 1];
+
+    const key = { created: "created_at", deadline: "deadline" }[field] || field;
+
+    return [...list].sort((a, b) => {
+        const va = a[key] || "";
+        const vb = b[key] || "";
+        if (!va && !vb) return 0;
+        if (!va) return 1;
+        if (!vb) return -1;
+        return va < vb ? -dir : va > vb ? dir : 0;
+    });
+});
+
+// ---------- Stats ----------
+
+const stat = (fn) => projects.value.filter(fn).length;
+
+const stats = computed(() => ({
+    total: projects.value.length,
+    active: stat((p) => ["ready", "in_progress"].includes(p.status)),
+    prep: stat((p) => ["draft", "preparation"].includes(p.status)),
+    late: stat((p) => p.is_overdue),
+    suspended: stat((p) => ["paused", "waiting"].includes(p.status)),
+    done: stat((p) => p.status === "done"),
+    archived: stat((p) => p.status === "archived"),
+}));
+
+const hasFilters = computed(() =>
+    search.value || fDepartment.value || fLead.value || fYear.value
+);
+
+const resetFilters = () => {
+    search.value = "";
+    fDepartment.value = "";
+    fLead.value = "";
+    fYear.value = "";
+};
+
+// ---------- Actions ----------
 
 const loadProjects = async () => {
     try {
@@ -68,7 +224,7 @@ const createProject = async () => {
         saving.value = true;
         formError.value = "";
 
-        await api.post("projects/", {
+        const { data } = await api.post("projects/", {
             name: form.value.name.trim(),
             description: form.value.description.trim(),
             color: form.value.color,
@@ -76,7 +232,7 @@ const createProject = async () => {
         });
 
         showForm.value = false;
-        await loadProjects();
+        router.push(`/projects/${data.id}`);
     } catch (error) {
         formError.value =
             error.response?.data?.name?.[0] ||
@@ -100,13 +256,14 @@ const deleteProject = async (project) => {
 
     try {
         await api.delete(`projects/${project.id}/`);
-        projects.value = projects.value.filter(
-            (p) => p.id !== project.id
-        );
+        projects.value = projects.value.filter((p) => p.id !== project.id);
     } catch (error) {
         console.error("Erreur suppression projet :", error);
     }
 };
+
+const fmtDate = (d) =>
+    d ? new Date(d).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" }) : null;
 
 onMounted(loadProjects);
 </script>
@@ -120,7 +277,7 @@ onMounted(loadProjects);
                 <FolderKanban :size="26" class="page-icon" />
                 Projets
             </h1>
-            <p>Progression de {{ spaceName }}</p>
+            <p>Bibliothèque de {{ spaceName }}</p>
         </div>
 
         <button class="new-project-btn" @click="openForm">
@@ -134,85 +291,238 @@ onMounted(loadProjects);
     </div>
 
 
-    <div v-else-if="projects.length" class="projects-grid stagger">
+    <template v-else>
 
-        <button
-            v-for="p in projects"
-            :key="p.id"
-            class="project-card"
-            @click="goProject(p.id)"
-        >
-            <div class="card-top">
+        <!-- STATS -->
+        <div v-if="projects.length" class="stats-row stagger">
+            <div class="stat">
+                <LayoutGrid :size="15" />
+                <strong>{{ stats.total }}</strong>
+                <span>Total</span>
+            </div>
+            <div class="stat active">
+                <Clock :size="15" />
+                <strong>{{ stats.active }}</strong>
+                <span>Actifs</span>
+            </div>
+            <div class="stat prep">
+                <FolderKanban :size="15" />
+                <strong>{{ stats.prep }}</strong>
+                <span>Préparation</span>
+            </div>
+            <div class="stat late">
+                <TriangleAlert :size="15" />
+                <strong>{{ stats.late }}</strong>
+                <span>En retard</span>
+            </div>
+            <div class="stat susp">
+                <Pause :size="15" />
+                <strong>{{ stats.suspended }}</strong>
+                <span>Suspendus</span>
+            </div>
+            <div class="stat done">
+                <CircleCheck :size="15" />
+                <strong>{{ stats.done }}</strong>
+                <span>Terminés</span>
+            </div>
+            <div class="stat arch">
+                <Archive :size="15" />
+                <strong>{{ stats.archived }}</strong>
+                <span>Archivés</span>
+            </div>
+        </div>
 
-                <span
-                    class="project-icon"
-                    :style="{ background: (p.color || '#6366f1') + '22' }"
-                >
-                    {{ p.icon || "📁" }}
-                </span>
 
-                <div class="project-names">
-                    <strong>{{ p.name }}</strong>
-                    <small>{{ p.description || "Aucune description" }}</small>
-                </div>
+        <!-- ONGLETS + RECHERCHE -->
+        <div v-if="projects.length" class="toolbar">
 
-                <Star
-                    v-if="p.is_favorite"
-                    :size="15"
-                    class="fav-icon"
-                />
-
+            <div class="tabs">
                 <button
-                    class="delete-project"
-                    title="Supprimer le projet"
-                    @click.stop="deleteProject(p)"
+                    v-for="t in TABS"
+                    :key="t.key"
+                    :class="{ active: tab === t.key }"
+                    @click="tab = t.key"
                 >
-                    <Trash2 :size="15" />
+                    {{ t.label }}
                 </button>
-
             </div>
 
-            <div class="card-progress">
+            <div class="search-box">
+                <Search :size="14" />
+                <input
+                    v-model="search"
+                    type="search"
+                    placeholder="Rechercher un projet…"
+                />
+            </div>
 
-                <div class="progress-info">
-                    <span class="progress-count">
-                        <CircleCheck :size="12" />
-                        {{ p.completed_tasks }}/{{ p.total_tasks }} tâches
-                    </span>
+        </div>
+
+
+        <!-- FILTRES -->
+        <div v-if="projects.length" class="filters">
+
+            <select v-model="fDepartment">
+                <option value="">Tous les départements</option>
+                <option v-for="d in departments" :key="d" :value="d">
+                    {{ d }}
+                </option>
+            </select>
+
+            <select v-if="!isPersonal && leads.length" v-model="fLead">
+                <option value="">Tous les responsables</option>
+                <option v-for="l in leads" :key="l.id" :value="l.id">
+                    {{ l.name }}
+                </option>
+            </select>
+
+            <select v-model="fYear">
+                <option value="">Toutes les années</option>
+                <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+            </select>
+
+            <select v-model="ordering">
+                <option value="-created">Plus récents</option>
+                <option value="created">Plus anciens</option>
+                <option value="name">Nom A→Z</option>
+                <option value="-name">Nom Z→A</option>
+                <option value="deadline">Échéance proche</option>
+            </select>
+
+            <button
+                v-if="hasFilters"
+                class="reset-filters"
+                @click="resetFilters"
+            >
+                <X :size="13" /> Réinitialiser
+            </button>
+
+        </div>
+
+
+        <!-- GRILLE -->
+        <div v-if="filtered.length" class="projects-grid stagger">
+
+            <button
+                v-for="p in filtered"
+                :key="p.id"
+                class="project-card"
+                @click="goProject(p.id)"
+            >
+                <div class="card-top">
+
                     <span
-                        class="progress-pct"
-                        :style="{ color: p.color || 'var(--accent)' }"
+                        class="project-icon"
+                        :style="{ background: (p.color || '#6366f1') + '22' }"
                     >
-                        {{ p.progress }}%
+                        {{ p.icon || "📁" }}
+                    </span>
+
+                    <div class="project-names">
+                        <strong>{{ p.name }}</strong>
+                        <small>
+                            {{ p.department || p.category || p.description || "—" }}
+                        </small>
+                    </div>
+
+                    <Star
+                        v-if="p.is_favorite"
+                        :size="15"
+                        class="fav-icon"
+                    />
+
+                    <button
+                        v-if="p.can_manage"
+                        class="delete-project"
+                        title="Supprimer le projet"
+                        @click.stop="deleteProject(p)"
+                    >
+                        <Trash2 :size="15" />
+                    </button>
+
+                </div>
+
+                <div class="card-meta">
+                    <span
+                        class="status-badge"
+                        :style="{
+                            color: statusColor(p.status),
+                            background: statusColor(p.status) + '1f',
+                        }"
+                    >
+                        {{ statusLabel(p.status) }}
+                    </span>
+
+                    <span v-if="p.is_overdue" class="overdue-badge">
+                        En retard
+                    </span>
+
+                    <span v-if="p.priority && p.priority !== 'medium'" class="meta-chip">
+                        {{ PRIORITY_LABELS[p.priority] }}
+                    </span>
+
+                    <span v-if="p.lead_username" class="meta-chip">
+                        <Users :size="11" /> {{ p.lead_username }}
+                    </span>
+
+                    <span v-if="p.deadline" class="meta-chip">
+                        Échéance {{ fmtDate(p.deadline) }}
                     </span>
                 </div>
 
-                <div class="progress-bar">
-                    <span
-                        class="progress-fill"
-                        :style="{
-                            width: p.progress + '%',
-                            background: p.color || 'var(--accent)',
-                        }"
-                    />
+                <div class="card-progress">
+
+                    <div class="progress-info">
+                        <span class="progress-count">
+                            <CircleCheck :size="12" />
+                            {{ p.completed_tasks }}/{{ p.total_tasks }} tâches
+                        </span>
+                        <span
+                            class="progress-pct"
+                            :style="{ color: p.color || 'var(--accent)' }"
+                        >
+                            {{ p.progress }}%
+                        </span>
+                    </div>
+
+                    <div class="progress-bar">
+                        <span
+                            class="progress-fill"
+                            :style="{
+                                width: p.progress + '%',
+                                background: p.color || 'var(--accent)',
+                            }"
+                        />
+                    </div>
+
                 </div>
 
-            </div>
+            </button>
 
-        </button>
-
-    </div>
+        </div>
 
 
-    <div v-else class="empty">
-        <FolderKanban :size="44" />
-        <h2>Aucun projet</h2>
-        <p>Crée un projet pour regrouper tes tâches et suivre leur avancement.</p>
+        <div v-else-if="projects.length" class="empty">
+            <Search :size="40" />
+            <h2>Aucun projet ne correspond</h2>
+            <p>Essaie d'autres critères ou réinitialise les filtres.</p>
+            <button class="reset-filters big" @click="resetFilters">
+                <X :size="14" /> Réinitialiser les filtres
+            </button>
+        </div>
 
-        <button class="new-project-btn" @click="openForm">
-            <Plus :size="16" /> Nouveau projet
-        </button>
-    </div>
+
+        <div v-else class="empty">
+            <FolderKanban :size="44" />
+            <h2>Aucun projet</h2>
+            <p>Crée un projet pour regrouper tes tâches et suivre leur avancement.</p>
+
+            <button class="new-project-btn" @click="openForm">
+                <Plus :size="16" /> Nouveau projet
+            </button>
+        </div>
+
+    </template>
 
 
     <!-- MODALE CRÉATION -->
@@ -323,7 +633,7 @@ onMounted(loadProjects);
     align-items: center;
     gap: 16px;
     flex-wrap: wrap;
-    margin-bottom: 26px;
+    margin-bottom: 22px;
 }
 
 .page-header h1 {
@@ -352,6 +662,163 @@ onMounted(loadProjects);
     justify-content: center;
 }
 
+/* STATS */
+
+.stats-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 10px;
+    margin-bottom: 20px;
+}
+
+.stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 14px 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--accent);
+}
+
+.stat.active { color: #3b82f6; }
+.stat.prep { color: #8b5cf6; }
+.stat.late { color: var(--danger); }
+.stat.susp { color: var(--warning); }
+.stat.done { color: var(--success); }
+.stat.arch { color: #64748b; }
+
+.stat strong {
+    font-family: var(--display);
+    font-size: 21px;
+    color: var(--text-h);
+}
+
+.stat span {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--text);
+}
+
+/* TOOLBAR */
+
+.toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.tabs button {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: 0.2s;
+}
+
+.tabs button:hover {
+    border-color: var(--accent-border);
+    color: var(--text-h);
+}
+
+.tabs button.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+
+.search-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text);
+    min-width: 220px;
+    flex: 0 1 300px;
+}
+
+.search-box input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--text-h);
+    font-family: inherit;
+    font-size: 13px;
+    padding: 10px 0;
+    outline: none;
+}
+
+/* FILTRES */
+
+.filters {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 20px;
+}
+
+.filters select {
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text-h);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    outline: none;
+}
+
+.filters select:focus {
+    border-color: var(--accent);
+}
+
+.reset-filters {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: 0.2s;
+}
+
+.reset-filters:hover {
+    color: var(--danger);
+    border-color: rgba(239, 68, 68, 0.4);
+}
+
+.reset-filters.big {
+    padding: 12px 20px;
+    margin-top: 8px;
+}
+
 /* GRILLE */
 
 .projects-grid {
@@ -363,7 +830,7 @@ onMounted(loadProjects);
 .project-card {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 14px;
     padding: 20px;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -448,6 +915,50 @@ onMounted(loadProjects);
 .delete-project:hover {
     background: rgba(239, 68, 68, 0.15);
     color: var(--danger);
+}
+
+/* META */
+
+.card-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.status-badge {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.overdue-badge {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    color: var(--danger);
+    background: rgba(239, 68, 68, 0.12);
+    white-space: nowrap;
+}
+
+.meta-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
 }
 
 /* PROGRESSION */
@@ -748,6 +1259,16 @@ onMounted(loadProjects);
 
     .projects-grid {
         grid-template-columns: 1fr;
+    }
+
+    .toolbar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .search-box {
+        flex: none;
+        min-width: 0;
     }
 
     .new-project-btn {

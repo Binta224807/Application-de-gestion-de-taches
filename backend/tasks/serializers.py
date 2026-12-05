@@ -4,6 +4,8 @@ from rest_framework import serializers
 
 from .models import (
     Project,
+    ProjectDocument,
+    ProjectComment,
     Category,
     Tag,
     Task,
@@ -122,6 +124,34 @@ class ProjectSerializer(serializers.ModelSerializer):
     progress = serializers.ReadOnlyField()
     total_tasks = serializers.ReadOnlyField()
     completed_tasks = serializers.ReadOnlyField()
+    is_overdue = serializers.ReadOnlyField()
+    can_manage = serializers.SerializerMethodField()
+
+    lead_username = serializers.CharField(
+        source="lead.username",
+        read_only=True
+    )
+
+    lead_id = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.all(),
+        source="lead",
+        write_only=True,
+        required=False,
+        allow_null=True
+    )
+
+    members = UserSerializer(many=True, read_only=True)
+
+    member_ids = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.all(),
+        source="members",
+        write_only=True,
+        many=True,
+        required=False
+    )
+
+    documents_count = serializers.SerializerMethodField()
+    comments_count = serializers.SerializerMethodField()
 
     class Meta:
 
@@ -131,11 +161,85 @@ class ProjectSerializer(serializers.ModelSerializer):
 
         read_only_fields = [
             "user",
+            "company",
             "progress",
             "total_tasks",
             "completed_tasks",
+            "is_overdue",
+            "is_archived",
             "created_at",
             "updated_at",
+        ]
+
+    def get_can_manage(self, obj):
+
+        from .permissions import can_manage_project
+
+        request = self.context.get("request")
+
+        return bool(
+            request
+            and request.user
+            and can_manage_project(request.user, obj)
+        )
+
+    def get_documents_count(self, obj):
+
+        return obj.documents.count()
+
+    def get_comments_count(self, obj):
+
+        return obj.comments.count()
+
+
+class ProjectDocumentSerializer(serializers.ModelSerializer):
+
+    uploaded_by_username = serializers.CharField(
+        source="uploaded_by.username",
+        read_only=True
+    )
+
+    file_size = serializers.SerializerMethodField()
+
+    class Meta:
+
+        model = ProjectDocument
+
+        fields = [
+            "id",
+            "name",
+            "file_size",
+            "uploaded_by_username",
+            "created_at",
+        ]
+
+    def get_file_size(self, obj):
+
+        try:
+
+            return obj.file.size
+
+        except (OSError, ValueError):
+
+            return 0
+
+
+class ProjectCommentSerializer(serializers.ModelSerializer):
+
+    username = serializers.CharField(
+        source="user.username",
+        read_only=True
+    )
+
+    class Meta:
+
+        model = ProjectComment
+
+        fields = [
+            "id",
+            "username",
+            "content",
+            "created_at",
         ]
 
 

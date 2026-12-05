@@ -29,6 +29,14 @@ const props = defineProps({
 
     },
 
+    defaultProject: {
+
+        type: [Number, String],
+
+        default: null,
+
+    },
+
 });
 
 
@@ -72,7 +80,9 @@ const form = reactive({
 
     description: props.task?.description || "",
 
-    project: props.task?.project?.id || "",
+    project: props.task?.project?.id
+        || props.defaultProject
+        || "",
 
     category: props.task?.category?.id || "",
 

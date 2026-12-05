@@ -15,6 +15,9 @@ from rest_framework.views import APIView
 
 from .models import (
     Project,
+    ProjectDocument,
+    ProjectComment,
+    ProjectStatus,
     Category,
     Tag,
     Task,
@@ -46,6 +49,8 @@ from .permissions import (
 
 from .serializers import (
     ProjectSerializer,
+    ProjectDocumentSerializer,
+    ProjectCommentSerializer,
     CategorySerializer,
     TagSerializer,
     TaskSerializer,
@@ -693,11 +698,124 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
 
-        return _space_queryset(
+        qs = _space_queryset(
             Project,
             self.request,
             "-created_at"
         )
+
+        p = self.request.query_params
+
+        # Recherche rapide (nom, description, objectifs)
+
+        search = p.get("search")
+
+        if search:
+
+            qs = qs.filter(
+                Q(name__icontains=search)
+                | Q(description__icontains=search)
+                | Q(objectives__icontains=search)
+            )
+
+        # Filtres dynamiques de la bibliothèque
+
+        if p.get("status"):
+
+            qs = qs.filter(status=p["status"])
+
+        if p.get("department"):
+
+            qs = qs.filter(department=p["department"])
+
+        if p.get("category"):
+
+            qs = qs.filter(category=p["category"])
+
+        if p.get("lead"):
+
+            qs = qs.filter(lead_id=p["lead"])
+
+        if p.get("member"):
+
+            qs = qs.filter(members__id=p["member"])
+
+        if p.get("year"):
+
+            qs = qs.filter(created_at__year=p["year"])
+
+        if p.get("mine") == "true":
+
+            qs = qs.filter(
+                Q(lead=self.request.user)
+                | Q(members=self.request.user)
+                | Q(user=self.request.user)
+            ).distinct()
+
+        if p.get("templates") == "true":
+
+            qs = qs.filter(is_template=True)
+
+        # Tri
+
+        ordering = p.get("ordering")
+
+        allowed = {
+            "name": "name",
+            "-name": "-name",
+            "deadline": "deadline",
+            "-deadline": "-deadline",
+            "created": "created_at",
+            "-created": "-created_at",
+            "status": "status",
+        }
+
+        if ordering in allowed:
+
+            qs = qs.order_by(allowed[ordering])
+
+        return qs.distinct()
+
+    def _check_manage(self, project):
+
+        from .permissions import can_manage_project
+
+        if not can_manage_project(self.request.user, project):
+
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(
+                "Vous n'avez pas les droits sur ce projet."
+            )
+
+    def get_object(self):
+
+        obj = super().get_object()
+
+        if self.action in (
+            "update",
+            "partial_update",
+            "destroy",
+            "duplicate",
+        ):
+
+            self._check_manage(obj)
+
+        # Upload / suppression de documents : gestionnaires
+
+        if self.action == "documents" and (
+            self.request.method != "GET"
+        ):
+
+            self._check_manage(obj)
+
+        if self.action == "document_detail" and (
+            self.request.method == "DELETE"
+        ):
+
+            self._check_manage(obj)
+
+        return obj
 
     def perform_create(self, serializer):
 
@@ -706,6 +824,237 @@ class ProjectViewSet(viewsets.ModelViewSet):
         serializer.save(
             user=self.request.user,
             company=company
+        )
+
+    # --------------------------------------------------
+    # DUPLICATION
+    # --------------------------------------------------
+
+    @action(detail=True, methods=["post"])
+    def duplicate(self, request, pk=None):
+
+        source = self.get_object()
+
+        data = request.data or {}
+
+        copy = Project.objects.create(
+            user=request.user,
+            company=source.company,
+            name=(
+                data.get("name")
+                or f"{source.name} (copie)"
+            ),
+            description=(
+                source.description
+                if data.get("include_info", True)
+                else ""
+            ),
+            objectives=(
+                source.objectives
+                if data.get("include_info", True)
+                else ""
+            ),
+            notes=(
+                source.notes
+                if data.get("include_info", True)
+                else ""
+            ),
+            decisions=(
+                source.decisions
+                if data.get("include_info", True)
+                else ""
+            ),
+            color=source.color,
+            icon=source.icon,
+            category=source.category,
+            department=source.department,
+            priority=source.priority,
+            is_template=False,
+            status=ProjectStatus.DRAFT,
+        )
+
+        if data.get("include_members", True):
+
+            copy.members.set(source.members.all())
+
+            copy.lead = source.lead
+
+            copy.save()
+
+        if data.get("include_tasks", False):
+
+            for task in source.tasks.all():
+
+                new_task = Task.objects.create(
+                    user=request.user,
+                    company=task.company,
+                    title=task.title,
+                    description=task.description,
+                    status=TaskStatus.TODO,
+                    priority=task.priority,
+                    project=copy,
+                    estimated_duration=(
+                        task.estimated_duration
+                    ),
+                )
+
+                # Les assignations ne sont pas copiées
+                # sans validation : volontairement vides.
+
+        return Response(
+            ProjectSerializer(
+                copy,
+                context={"request": request}
+            ).data,
+            status=status.HTTP_201_CREATED
+        )
+
+    # --------------------------------------------------
+    # DOCUMENTS
+    # --------------------------------------------------
+
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        url_path="documents"
+    )
+    def documents(self, request, pk=None):
+
+        project = self.get_object()
+
+        if request.method == "GET":
+
+            return Response(
+                ProjectDocumentSerializer(
+                    project.documents.all(),
+                    many=True
+                ).data
+            )
+
+        uploaded = request.FILES.get("file")
+
+        if not uploaded:
+
+            return Response(
+                {"error": "Aucun fichier fourni."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        doc = ProjectDocument.objects.create(
+            project=project,
+            name=(
+                request.data.get("name")
+                or uploaded.name
+            ),
+            file=uploaded,
+            uploaded_by=request.user,
+        )
+
+        return Response(
+            ProjectDocumentSerializer(doc).data,
+            status=status.HTTP_201_CREATED
+        )
+
+    @action(
+        detail=True,
+        methods=["get", "delete"],
+        url_path=r"documents/(?P<doc_id>\d+)"
+    )
+    def document_detail(self, request, pk=None, doc_id=None):
+
+        project = self.get_object()
+
+        try:
+
+            doc = project.documents.get(pk=doc_id)
+
+        except ProjectDocument.DoesNotExist:
+
+            from django.http import Http404
+
+            raise Http404("Document introuvable.")
+
+        if request.method == "DELETE":
+
+            doc.file.delete(save=False)
+
+            doc.delete()
+
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        from django.http import FileResponse
+
+        return FileResponse(
+            doc.file.open("rb"),
+            as_attachment=True,
+            filename=doc.name,
+        )
+
+    # --------------------------------------------------
+    # COMMENTAIRES
+    # --------------------------------------------------
+
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        url_path="comments"
+    )
+    def comments(self, request, pk=None):
+
+        project = self.get_object()
+
+        if request.method == "GET":
+
+            return Response(
+                ProjectCommentSerializer(
+                    project.comments.all(),
+                    many=True
+                ).data
+            )
+
+        content = (request.data.get("content") or "").strip()
+
+        if not content:
+
+            return Response(
+                {"error": "Commentaire vide."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        comment = ProjectComment.objects.create(
+            project=project,
+            user=request.user,
+            content=content,
+        )
+
+        # Prévenir les membres du projet
+
+        watchers = {
+            *project.members.all(),
+            project.lead,
+            project.user,
+        }
+
+        watchers.discard(None)
+
+        watchers.discard(request.user)
+
+        for member in watchers:
+
+            create_notification(
+                title="Commentaire sur un projet",
+                message=(
+                    f"{request.user.username} a commenté "
+                    f"le projet « {project.name} »."
+                ),
+                recipient=member,
+                sender=request.user,
+                notification_type=NotificationType.INFO,
+            )
+
+        return Response(
+            ProjectCommentSerializer(comment).data,
+            status=status.HTTP_201_CREATED
         )
 
 
@@ -1493,9 +1842,48 @@ class DashboardAPIView(APIView):
             "due_date"
         )[:5]
 
+        # Projets de l'espace actif
+
+        projects_qs = _space_queryset(
+            Project, request
+        ).exclude(
+            status=ProjectStatus.ARCHIVED
+        )
+
+        project_stats = {
+            "total": projects_qs.count(),
+            "active": projects_qs.filter(
+                status__in=[
+                    ProjectStatus.READY,
+                    ProjectStatus.IN_PROGRESS,
+                ]
+            ).count(),
+            "preparation": projects_qs.filter(
+                status__in=[
+                    ProjectStatus.DRAFT,
+                    ProjectStatus.PREPARATION,
+                ]
+            ).count(),
+            "overdue": sum(
+                1 for p in projects_qs if p.is_overdue
+            ),
+        }
+
+        my_projects = projects_qs.filter(
+            Q(lead=user)
+            | Q(members=user)
+            | Q(user=user)
+        ).distinct()[:5]
+
         return Response({
             "stats": stats,
             "employees_stats": employees_stats,
+            "project_stats": project_stats,
+            "my_projects": ProjectSerializer(
+                my_projects,
+                many=True,
+                context={"request": request}
+            ).data,
             "recent_tasks": TaskSerializer(
                 recent_tasks,
                 many=True

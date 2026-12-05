@@ -127,6 +127,25 @@ def resolve_space(request):
     return company, True
 
 
+def can_manage_project(user, project):
+
+    """
+    Qui peut gérer un projet :
+    espace personnel -> le propriétaire ;
+    organisation -> admin, responsable (lead) ou créateur.
+    """
+
+    if project.company_id is None:
+
+        return project.user_id == user.id
+
+    return (
+        is_org_admin(user, project.company)
+        or project.lead_id == user.id
+        or project.user_id == user.id
+    )
+
+
 def task_is_accessible(task, user):
 
     """

@@ -65,7 +65,7 @@ const categories = ref([]);
 
 const employees = ref([]);
 
-import { isAdmin, isPersonal } from "../services/space";
+import { isAdmin, isPersonal, spaceState } from "../services/space";
 const canAssign = computed(() => isAdmin.value && !isPersonal.value);
 
 
@@ -179,6 +179,23 @@ const newCategory = reactive({
 const errors = reactive({
 
     title: "",
+
+    save: "",
+
+});
+
+
+// Nom du projet pré-sélectionné (depuis la fiche projet)
+
+const lockedProjectName = computed(() => {
+
+    if (!props.defaultProject) return null;
+
+    return (
+        projects.value.find(
+            (p) => p.id === props.defaultProject
+        )?.name || "ce projet"
+    );
 
 });
 
@@ -378,6 +395,8 @@ const createCategory = async () => {
 const saveTask = async () => {
 
 
+    errors.save = "";
+
     if(!validateForm())
 
         return;
@@ -422,6 +441,24 @@ const saveTask = async () => {
 
         }
 
+        // En organisation, un non-admin ne voit que les tâches
+        // qui lui sont assignées : on s'auto-assigne pour que la
+        // tâche créée reste visible dans le projet.
+
+        let assignees = form.assigned_to_ids;
+
+        if (
+            !isPersonal.value
+            && !canAssign.value
+            && !assignees.length
+            && spaceState.user?.id
+        ) {
+
+            assignees = [spaceState.user.id];
+
+        }
+
+
         const taskData = {
 
             title: form.title,
@@ -432,7 +469,7 @@ const saveTask = async () => {
 
             category_id: categoryId || null,
 
-            assigned_to_ids: form.assigned_to_ids,
+            assigned_to_ids: assignees,
 
             priority: form.priority,
 
@@ -500,6 +537,26 @@ const saveTask = async () => {
             error.response?.data || error
 
         );
+
+
+        const data = error.response?.data;
+
+        let msg = "Erreur lors de l'enregistrement.";
+
+        if (data && typeof data === "object") {
+
+            const first =
+                data.detail
+                || data.error
+                || Object.values(data)[0];
+
+            msg = Array.isArray(first)
+                ? String(first[0])
+                : String(first);
+
+        }
+
+        errors.save = msg;
 
 
     }
@@ -744,8 +801,20 @@ onMounted(async()=>{
 
 
 
+                    <div
+                        v-if="defaultProject"
+                        class="locked-project"
+                    >
+                        <FolderKanban :size="14" />
+                        {{ lockedProjectName }}
+                        <span class="locked-tag">lié</span>
+                    </div>
+
+
+
                     <select
 
+                        v-else
                         v-model="form.project"
 
                     >
@@ -1256,6 +1325,15 @@ onMounted(async()=>{
 
             </button>
 
+
+
+
+            <p
+                v-if="errors.save"
+                class="error save-error"
+            >
+                {{ errors.save }}
+            </p>
 
 
 
@@ -1792,6 +1870,74 @@ textarea {
     margin-top: -8px;
 
     margin-bottom: 12px;
+}
+
+
+.save-error {
+
+    margin: 0 0 10px;
+
+    font-size: 13px;
+
+    text-align: right;
+
+    width: 100%;
+
+}
+
+
+.footer {
+
+    flex-wrap: wrap;
+
+}
+
+
+.locked-project {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 8px;
+
+    padding: 12px 14px;
+
+    border: 1px solid var(--accent-border, rgba(99, 102, 241, 0.4));
+
+    border-radius: 11px;
+
+    background: var(--accent-soft, rgba(99, 102, 241, 0.12));
+
+    color: var(--text-h, #f8fafc);
+
+    font-size: 13px;
+
+    font-weight: 600;
+
+}
+
+
+.locked-tag {
+
+    margin-left: auto;
+
+    font-size: 10px;
+
+    font-weight: 700;
+
+    text-transform: uppercase;
+
+    letter-spacing: 0.5px;
+
+    color: var(--accent, #6366f1);
+
+    background: var(--surface-2, #1e293b);
+
+    padding: 3px 8px;
+
+    border-radius: 999px;
+
 }
 
 

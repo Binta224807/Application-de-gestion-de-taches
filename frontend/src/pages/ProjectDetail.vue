@@ -1112,7 +1112,7 @@ onMounted(loadAll);
     <Transition name="modal">
         <TaskForm
             v-if="showTaskForm"
-            :default-project="project.id"
+            :default-project="project?.id"
             @close="showTaskForm = false"
             @saved="showTaskForm = false; reloadTasks()"
         />

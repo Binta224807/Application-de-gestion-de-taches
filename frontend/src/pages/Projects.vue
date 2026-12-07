@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import api from "../services/api";
-import { spaceName, isPersonal, spaceState } from "../services/space";
+import { spaceName, isPersonal, isAdmin, spaceState } from "../services/space";
 import {
     FolderKanban, Star, CircleCheck, Plus, X, Trash2,
     Search, LayoutGrid, Clock, Pause, Archive,
@@ -13,6 +13,12 @@ const router = useRouter();
 
 const projects = ref([]);
 const loading = ref(true);
+
+// Création : libre en espace personnel, réservée
+// aux admins en organisation
+const canCreate = computed(
+    () => isPersonal.value || isAdmin.value
+);
 
 const COLORS = [
     "#6366f1", "#3b82f6", "#06b6d4", "#22c55e",
@@ -280,7 +286,11 @@ onMounted(loadProjects);
             <p>Bibliothèque de {{ spaceName }}</p>
         </div>
 
-        <button class="new-project-btn" @click="openForm">
+        <button
+            v-if="canCreate"
+            class="new-project-btn"
+            @click="openForm"
+        >
             <Plus :size="16" /> Nouveau projet
         </button>
     </header>
@@ -515,9 +525,18 @@ onMounted(loadProjects);
         <div v-else class="empty">
             <FolderKanban :size="44" />
             <h2>Aucun projet</h2>
-            <p>Crée un projet pour regrouper tes tâches et suivre leur avancement.</p>
+            <p v-if="canCreate">
+                Crée un projet pour regrouper tes tâches et suivre leur avancement.
+            </p>
+            <p v-else>
+                Aucun projet ne vous est associé pour le moment.
+            </p>
 
-            <button class="new-project-btn" @click="openForm">
+            <button
+                v-if="canCreate"
+                class="new-project-btn"
+                @click="openForm"
+            >
                 <Plus :size="16" /> Nouveau projet
             </button>
         </div>

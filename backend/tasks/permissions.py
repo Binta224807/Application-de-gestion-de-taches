@@ -127,6 +127,42 @@ def resolve_space(request):
     return company, True
 
 
+def can_create_project(user, company):
+
+    """
+    Qui peut créer un projet :
+    espace personnel -> tout le monde ;
+    organisation -> uniquement les admins.
+    """
+
+    if company is None:
+
+        return True
+
+    return is_org_admin(user, company)
+
+
+def is_project_participant(user, project):
+
+    """
+    Participant d'un projet : responsable (lead), membre
+    ou créateur. Un participant voit le projet et ses
+    tâches, et peut y contribuer (tâches, commentaires).
+    """
+
+    if project.lead_id == user.id:
+
+        return True
+
+    if project.user_id == user.id:
+
+        return True
+
+    return project.members.filter(
+        pk=user.pk
+    ).exists()
+
+
 def can_manage_project(user, project):
 
     """
@@ -150,7 +186,8 @@ def task_is_accessible(task, user):
 
     """
     Tâche personnelle : propriétaire ou assigné.
-    Tâche d'organisation : membre, admin ou assigné.
+    Tâche d'organisation : admin, créateur, assigné,
+    ou participant du projet lié.
     """
 
     if task.company_id is None:
@@ -166,9 +203,24 @@ def task_is_accessible(task, user):
 
         return True
 
-    return task.assigned_to.filter(
+    if task.user_id == user.id:
+
+        return True
+
+    if task.assigned_to.filter(
         pk=user.pk
-    ).exists()
+    ).exists():
+
+        return True
+
+    if (
+        task.project_id
+        and is_project_participant(user, task.project)
+    ):
+
+        return True
+
+    return False
 
 
 # ============================================================

@@ -67,6 +67,9 @@ const employees = ref([]);
 
 import { isAdmin, isPersonal, spaceState } from "../services/space";
 const canAssign = computed(() => isAdmin.value && !isPersonal.value);
+const canCreateProject = computed(
+    () => isPersonal.value || isAdmin.value
+);
 
 
 
@@ -844,7 +847,10 @@ onMounted(async()=>{
 
 
 
-                        <option value="__new__">
+                        <option
+                            v-if="canCreateProject"
+                            value="__new__"
+                        >
 
                             + Créer un projet
 

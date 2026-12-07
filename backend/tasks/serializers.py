@@ -469,6 +469,27 @@ class TaskSerializer(serializers.ModelSerializer):
                 "Le projet doit appartenir à la même organisation."
             )
 
+        # Un non-admin ne peut rattacher une tâche qu'à un
+        # projet dont il est responsable, membre ou créateur
+
+        if project:
+
+            from .permissions import (
+                is_org_admin,
+                is_project_participant,
+            )
+
+            if not (
+                is_org_admin(request.user, company)
+                or is_project_participant(
+                    request.user, project
+                )
+            ):
+
+                raise serializers.ValidationError(
+                    "Vous ne participez pas à ce projet."
+                )
+
         category = data.get("category")
 
         if category and category.company != company:

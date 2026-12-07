@@ -704,6 +704,22 @@ class ProjectViewSet(viewsets.ModelViewSet):
             "-created_at"
         )
 
+        company, _ = resolve_space(self.request)
+
+        # En organisation, un non-admin ne voit que les
+        # projets dont il est responsable, membre ou créateur
+
+        if (
+            company is not None
+            and not is_org_admin(self.request.user, company)
+        ):
+
+            qs = qs.filter(
+                Q(lead=self.request.user)
+                | Q(members=self.request.user)
+                | Q(user=self.request.user)
+            ).distinct()
+
         p = self.request.query_params
 
         # Recherche rapide (nom, description, objectifs)
@@ -819,7 +835,19 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
 
+        from .permissions import can_create_project
+
         company, _ = resolve_space(self.request)
+
+        if not can_create_project(
+            self.request.user, company
+        ):
+
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(
+                "Seul un administrateur peut créer un projet."
+            )
 
         serializer.save(
             user=self.request.user,
@@ -1176,11 +1204,18 @@ class TaskViewSet(viewsets.ModelViewSet):
 
         else:
 
+            # Employé : ses tâches assignées, celles qu'il a
+            # créées, et toutes les tâches des projets dont
+            # il est responsable ou membre
+
             queryset = Task.objects.filter(
+                Q(assigned_to=user)
+                | Q(user=user)
+                | Q(project__lead=user)
+                | Q(project__members=user),
                 company=company,
-                assigned_to=user,
                 is_deleted=False
-            )
+            ).distinct()
 
         # Archives
 

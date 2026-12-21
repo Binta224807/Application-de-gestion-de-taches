@@ -184,6 +184,7 @@ import { useSpeechRecognition } from "../services/speech";
 
 const speech = useSpeechRecognition();
 const dictationTarget = ref(null); // champ en cours d'écoute
+const dictationFeedback = ref(""); // confirmation de sélection vocale
 
 const _norm = (value) =>
     String(value || "")
@@ -191,17 +192,55 @@ const _norm = (value) =>
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "");
 
+// Retire les mots de liaison pour comparer le nom dicté
+// à celui des projets / catégories / employés.
+const _STOPWORDS = new Set([
+    "le", "la", "les", "un", "une", "des", "de", "du", "d",
+    "projet", "categorie", "catégorie", "dans", "pour", "avec",
+    "assigne", "assignee", "a", "au", "aux", "lequel", "nom",
+]);
+
+const _cleanSpoken = (text) =>
+    _norm(text)
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w && !_STOPWORDS.has(w))
+        .join(" ");
+
 const _appendText = (field, text) => {
     const current = form[field] || "";
     form[field] = current ? `${current.trimEnd()} ${text}` : text;
 };
 
+const _scoreMatch = (candidate, spokenRaw) => {
+    const spoken = _cleanSpoken(spokenRaw) || _norm(spokenRaw);
+    const name = _norm(candidate);
+    if (!spoken || !name) return 0;
+
+    if (name === spoken) return 100;
+    if (name.includes(spoken) || spoken.includes(name)) return 80;
+
+    // Score par recouvrement de mots
+    const spokenWords = new Set(spoken.split(" "));
+    const nameWords = name.split(" ").filter(Boolean);
+    const hits = nameWords.filter((w) => spokenWords.has(w)).length;
+    if (hits) return hits * 10 + (hits === nameWords.length ? 15 : 0);
+
+    return 0;
+};
+
 const _matchByName = (items, spoken, getName = (i) => i.name) => {
-    const wanted = _norm(spoken);
-    return items.find((item) => {
-        const name = _norm(getName(item));
-        return name && (name.includes(wanted) || wanted.includes(name));
-    });
+    let best = null;
+    let bestScore = 0;
+
+    for (const item of items) {
+        const score = _scoreMatch(getName(item), spoken);
+        if (score > bestScore) {
+            bestScore = score;
+            best = item;
+        }
+    }
+
+    return bestScore >= 10 ? best : null;
 };
 
 const _parseDueDate = (text) => {
@@ -236,6 +275,75 @@ const _parseDueDate = (text) => {
     const isoDate = text.match(/\d{4}-\d{2}-\d{2}/);
     if (isoDate) return isoDate[0];
 
+    // Date française dictée : « le 15 mars 2027 », « 15/03/2027 »
+    const frDate = _norm(text).match(
+        /(?:le\s+)?(\d{1,2})\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)(?:\s+(\d{4}))?/);
+    if (frDate) {
+        const months = {
+            janvier: 0, fevrier: 1, mars: 2, avril: 3, mai: 4, juin: 5,
+            juillet: 6, aout: 7, septembre: 8, octobre: 9, novembre: 10, decembre: 11,
+        };
+        const year = Number(frDate[3]) || today.getFullYear();
+        return `${year}-${String(months[frDate[2]] + 1).padStart(2, "0")}-${frDate[1].padStart(2, "0")}`;
+    }
+
+    const slashDate = text.match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
+    if (slashDate) {
+        return `${slashDate[3]}-${slashDate[2].padStart(2, "0")}-${slashDate[1].padStart(2, "0")}`;
+    }
+
+    return null;
+};
+
+// « 14h30 », « quatorze heures trente », « à 15h », « midi », « minuit »
+const _parseDueTime = (text) => {
+    const lower = _norm(text).replace(/[-_]/g, " ");
+
+    if (/\bmidi\b/.test(lower)) return "12:00";
+    if (/\bminuit\b/.test(lower)) return "00:00";
+
+    const digits = lower.match(/(\d{1,2})\s*(?:h|:|heures?)\s*(\d{2})?/);
+    if (digits) {
+        const h = Number(digits[1]);
+        const m = digits[2] ? Number(digits[2]) : 0;
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+            return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+        }
+    }
+
+    // Heures en toutes lettres : « quatorze heures trente », « neuf heures »
+    const hourWords = {
+        zero: 0, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5,
+        six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11,
+        douze: 12, treize: 13, quatorze: 14, quinze: 15,
+        seize: 16, "dix sept": 17, "dix-huit": 18, "dix huit": 18,
+        "dix-neuf": 19, "dix neuf": 19, vingt: 20,
+        "vingt et une": 21, "vingt et un": 21,
+        "vingt-deux": 22, "vingt deux": 22,
+        "vingt-trois": 23, "vingt trois": 23,
+    };
+    const minuteWords = {
+        cinq: 5, dix: 10, quinze: 15, vingt: 20, "vingt-cinq": 25, "vingt cinq": 25,
+        trente: 30, "trente-cinq": 35, "trente cinq": 35,
+        quarante: 40, "quarante-cinq": 45, "quarante cinq": 45,
+        cinquante: 50, "cinquante-cinq": 55, "cinquante cinq": 55,
+    };
+
+    const hourWord = Object.keys(hourWords)
+        .sort((a, b) => b.length - a.length)
+        .find((w) => lower.includes(w));
+
+    if (hourWord && /heure/.test(lower)) {
+        const h = hourWords[hourWord];
+        let m = 0;
+        const rest = lower.split(hourWord).join(" ");
+        const minWord = Object.keys(minuteWords)
+            .sort((a, b) => b.length - a.length)
+            .find((w) => rest.includes(w));
+        if (minWord) m = minuteWords[minWord];
+        if (h <= 23) return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    }
+
     return null;
 };
 
@@ -260,34 +368,64 @@ const applyDictation = (field, text) => {
 
         case "priority": {
             const lower = _norm(text);
-            if (/urgent/.test(lower)) form.priority = "urgent";
-            else if (/elevee|haute|important/.test(lower)) form.priority = "high";
-            else if (/moyenne|moyen|normal/.test(lower)) form.priority = "medium";
-            else if (/faible|basse|mineure/.test(lower)) form.priority = "low";
+            const labels = { urgent: "Urgente", high: "Élevée", medium: "Moyenne", low: "Faible" };
+            let matched = null;
+            if (/urgent/.test(lower)) matched = "urgent";
+            else if (/elevee|haute|important/.test(lower)) matched = "high";
+            else if (/moyenne|moyen|normal/.test(lower)) matched = "medium";
+            else if (/faible|basse|mineure/.test(lower)) matched = "low";
+            if (matched) {
+                form.priority = matched;
+                dictationFeedback.value = `Priorité : ${labels[matched]}`;
+            }
             break;
         }
 
         case "due_date": {
             const date = _parseDueDate(text);
-            if (date) form.due_date = date;
+            if (date) {
+                form.due_date = date;
+                dictationFeedback.value = `Échéance : ${date}`;
+            }
+            break;
+        }
+
+        case "due_time": {
+            const time = _parseDueTime(text);
+            if (time) {
+                form.due_time = time;
+                dictationFeedback.value = `Heure : ${time}`;
+            }
             break;
         }
 
         case "project": {
             const found = _matchByName(projects.value, text);
-            if (found) form.project = found.id;
+            if (found) {
+                form.project = found.id;
+                dictationFeedback.value = `Projet : ${found.name}`;
+            }
             break;
         }
 
         case "category": {
             const found = _matchByName(categories.value, text);
-            if (found) form.category = found.id;
+            if (found) {
+                form.category = found.id;
+                dictationFeedback.value = `Catégorie : ${found.name}`;
+            }
             break;
         }
 
         case "assignee": {
             const found = _matchByName(employees.value, text, (e) => e.username);
-            if (found) toggleAssignee(found.id);
+            if (found) {
+                toggleAssignee(found.id);
+                const selected = form.assigned_to_ids.includes(found.id);
+                dictationFeedback.value = selected
+                    ? `Assigné : ${found.username}`
+                    : `Retiré : ${found.username}`;
+            }
             break;
         }
     }
@@ -300,6 +438,7 @@ const toggleDictation = (field) => {
     }
 
     dictationTarget.value = field;
+    dictationFeedback.value = "";
 
     speech.start({
         onFinal: (text) => applyDictation(field, text),
@@ -318,6 +457,9 @@ const dictationHint = computed(() => {
     }
     if (speech.state.value === "denied" || speech.state.value === "error") {
         return speech.message;
+    }
+    if (dictationFeedback.value) {
+        return dictationFeedback.value;
     }
     return "";
 });
@@ -1445,9 +1587,19 @@ onMounted(async()=>{
 
                 <div>
 
-                    <label>
-                        Heure
-                    </label>
+                    <div class="label-row">
+                        <label>Heure</label>
+                        <button
+                            type="button"
+                            class="field-mic"
+                            :class="{ active: dictationActive('due_time') }"
+                            :disabled="!speech.supported"
+                            title="Dicter l'heure (ex : 14h30, quinze heures, midi)"
+                            @click="toggleDictation('due_time')"
+                        >
+                            <Mic :size="13" />
+                        </button>
+                    </div>
 
 
                     <input

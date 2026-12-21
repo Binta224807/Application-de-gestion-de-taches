@@ -13,8 +13,6 @@ import {
     Check,
     X,
     Mic,
-    MicOff,
-    LoaderCircle,
 } from "lucide-vue-next";
 
 
@@ -179,183 +177,150 @@ const newCategory = reactive({
 
 
 // ======================================================
-// SAISIE VOCALE
+// DICTEE VOCALE PAR CHAMP
 // ======================================================
 
-const voiceSupported = ref(
-    typeof window !== "undefined" &&
-    ("SpeechRecognition" in window || "webkitSpeechRecognition" in window)
-);
+import { useSpeechRecognition } from "../services/speech";
 
-const voiceState = ref("idle"); // idle | listening | processing | error | denied
-const voiceMessage = ref("");
-const voiceTranscript = ref("");
-let recognition = null;
+const speech = useSpeechRecognition();
+const dictationTarget = ref(null); // champ en cours d'écoute
 
-const voiceLabels = {
-    idle: "Dictée vocale",
-    listening: "Écoute en cours…",
-    processing: "Transcription en cours…",
-    error: "Erreur de reconnaissance",
-    denied: "Permission microphone refusée",
+const _norm = (value) =>
+    String(value || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+const _appendText = (field, text) => {
+    const current = form[field] || "";
+    form[field] = current ? `${current.trimEnd()} ${text}` : text;
 };
 
-const stopVoice = () => {
-    if (recognition) {
-        recognition.stop();
+const _matchByName = (items, spoken, getName = (i) => i.name) => {
+    const wanted = _norm(spoken);
+    return items.find((item) => {
+        const name = _norm(getName(item));
+        return name && (name.includes(wanted) || wanted.includes(name));
+    });
+};
+
+const _parseDueDate = (text) => {
+    const lower = _norm(text);
+    const today = new Date();
+    const iso = (d) => d.toISOString().slice(0, 10);
+
+    if (/aujourd hui|today/.test(lower)) return iso(today);
+    if (/demain|tomorrow/.test(lower)) {
+        today.setDate(today.getDate() + 1);
+        return iso(today);
+    }
+
+    const days = {
+        lundi: 1, mardi: 2, mercredi: 3, jeudi: 4,
+        vendredi: 5, samedi: 6, dimanche: 0,
+    };
+    for (const [name, target] of Object.entries(days)) {
+        if (lower.includes(name)) {
+            const diff = (target - today.getDay() + 7) % 7 || 7;
+            today.setDate(today.getDate() + diff);
+            return iso(today);
+        }
+    }
+
+    const inDays = lower.match(/dans\s+(\d+)\s+jours?/);
+    if (inDays) {
+        today.setDate(today.getDate() + Number(inDays[1]));
+        return iso(today);
+    }
+
+    const isoDate = text.match(/\d{4}-\d{2}-\d{2}/);
+    if (isoDate) return isoDate[0];
+
+    return null;
+};
+
+const applyDictation = (field, text) => {
+    switch (field) {
+        case "title":
+        case "description":
+            _appendText(field, text);
+            break;
+
+        case "newProjectName":
+            newProject.name = newProject.name
+                ? `${newProject.name.trimEnd()} ${text}`
+                : text;
+            break;
+
+        case "newCategoryName":
+            newCategory.name = newCategory.name
+                ? `${newCategory.name.trimEnd()} ${text}`
+                : text;
+            break;
+
+        case "priority": {
+            const lower = _norm(text);
+            if (/urgent/.test(lower)) form.priority = "urgent";
+            else if (/elevee|haute|important/.test(lower)) form.priority = "high";
+            else if (/moyenne|moyen|normal/.test(lower)) form.priority = "medium";
+            else if (/faible|basse|mineure/.test(lower)) form.priority = "low";
+            break;
+        }
+
+        case "due_date": {
+            const date = _parseDueDate(text);
+            if (date) form.due_date = date;
+            break;
+        }
+
+        case "project": {
+            const found = _matchByName(projects.value, text);
+            if (found) form.project = found.id;
+            break;
+        }
+
+        case "category": {
+            const found = _matchByName(categories.value, text);
+            if (found) form.category = found.id;
+            break;
+        }
+
+        case "assignee": {
+            const found = _matchByName(employees.value, text, (e) => e.username);
+            if (found) toggleAssignee(found.id);
+            break;
+        }
     }
 };
 
-const startVoice = () => {
-    if (!voiceSupported.value) {
-        voiceState.value = "error";
-        voiceMessage.value =
-            "La reconnaissance vocale n'est pas prise en charge par ce navigateur.";
+const toggleDictation = (field) => {
+    if (dictationTarget.value === field && speech.state.value === "listening") {
+        speech.stop();
         return;
     }
 
-    const SpeechRecognition =
-        window.SpeechRecognition || window.webkitSpeechRecognition;
+    dictationTarget.value = field;
 
-    recognition = new SpeechRecognition();
-    recognition.lang = "fr-FR";
-    recognition.interimResults = true;
-    recognition.continuous = false;
-
-    voiceState.value = "listening";
-    voiceMessage.value = "";
-    voiceTranscript.value = "";
-
-    recognition.onresult = (event) => {
-        const transcript = Array.from(event.results)
-            .map((result) => result[0].transcript)
-            .join(" ")
-            .trim();
-
-        voiceTranscript.value = transcript;
-
-        if (event.results[event.results.length - 1].isFinal) {
-            voiceState.value = "processing";
-            applyVoiceCommand(transcript);
-        }
-    };
-
-    recognition.onerror = (event) => {
-        voiceState.value =
-            event.error === "not-allowed" || event.error === "service-not-allowed"
-                ? "denied"
-                : "error";
-
-        voiceMessage.value =
-            voiceState.value === "denied"
-                ? "Autorisez le microphone pour utiliser la dictée vocale."
-                : "La reconnaissance vocale a échoué. Vous pouvez continuer à saisir manuellement.";
-    };
-
-    recognition.onend = () => {
-        if (voiceState.value === "listening") {
-            voiceState.value = "idle";
-        }
-    };
-
-    recognition.start();
+    speech.start({
+        onFinal: (text) => applyDictation(field, text),
+        onEnd: () => {
+            dictationTarget.value = null;
+        },
+    });
 };
 
-const applyVoiceCommand = (text) => {
-    const lower = text.toLowerCase();
+const dictationActive = (field) =>
+    dictationTarget.value === field && speech.state.value === "listening";
 
-    // Titre : « crée une tâche intitulée X » ou « tâche X »
-    const titleMatch = lower.match(
-        /(?:tâche|tache|crée|cree)[\s\S]*?(?:intitulée|intitulee|nommée|nommee|appelée|appelee|:)\s+(.+?)(?=,| assigne| priorité| priorite| échéance| echeance| projet| description|$)/i
-    );
-
-    if (titleMatch && titleMatch[1]) {
-        form.title = titleMatch[1].trim();
-    } else if (!form.title.trim()) {
-        form.title = text.trim();
+const dictationHint = computed(() => {
+    if (speech.state.value === "listening" && dictationTarget.value) {
+        return `Écoute : ${dictationTarget.value} — ${speech.interim.value || "parlez…"}`;
     }
-
-    // Description : « description ... »
-    const descMatch = lower.match(/description\s*[:\-]?\s*(.+?)(?=,| priorité| priorite| échéance| echeance| projet|$)/i);
-    if (descMatch && descMatch[1]) {
-        form.description = descMatch[1].trim();
+    if (speech.state.value === "denied" || speech.state.value === "error") {
+        return speech.message;
     }
-
-    // Priorité
-    if (/priorité\s+(?:faible|basse)/i.test(lower) || /priorité faible/i.test(lower)) {
-        form.priority = "low";
-    } else if (/priorité\s+(?:moyenne|moyen)/i.test(lower) || /priorité moyenne/i.test(lower)) {
-        form.priority = "medium";
-    } else if (/priorité\s+(?:élevée|elevee|haute)/i.test(lower) || /priorité élevée/i.test(lower)) {
-        form.priority = "high";
-    } else if (/priorité\s+(?:urgente|urgent)/i.test(lower) || /priorité urgente/i.test(lower)) {
-        form.priority = "urgent";
-    }
-
-    // Échéance relative simple
-    const today = new Date();
-    if (/aujourd'hui|aujourd hui|today/i.test(lower)) {
-        form.due_date = today.toISOString().slice(0, 10);
-    } else if (/demain|tomorrow/i.test(lower)) {
-        today.setDate(today.getDate() + 1);
-        form.due_date = today.toISOString().slice(0, 10);
-    } else {
-        const weekdayMatch = lower.match(/(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)/i);
-        if (weekdayMatch) {
-            const days = {
-                lundi: 1, mardi: 2, mercredi: 3, jeudi: 4,
-                vendredi: 5, samedi: 6, dimanche: 0,
-            };
-            const target = days[weekdayMatch[0].toLowerCase()];
-            const current = today.getDay();
-            let diff = (target - current + 7) % 7;
-            if (diff === 0) diff = 7;
-            today.setDate(today.getDate() + diff);
-            form.due_date = today.toISOString().slice(0, 10);
-        }
-    }
-
-    // Projet : « dans le projet X »
-    const projectMatch = lower.match(/(?:dans le projet|projet)\s+(.+?)(?=,|$)/i);
-    if (projectMatch && projectMatch[1]) {
-        const wanted = projectMatch[1].trim().toLowerCase();
-        const found = projects.value.find(
-            (p) => p.name.toLowerCase().includes(wanted) || wanted.includes(p.name.toLowerCase())
-        );
-        if (found) {
-            form.project = found.id;
-        }
-    }
-
-    // Assignation : « assigne-la à X » — on tente de matcher un employé
-    const assignMatch = lower.match(/assigne(?:-la)?\s+(?:à|a)\s+(.+?)(?=,| priorité| priorite| échéance| echeance| projet|$)/i);
-    if (assignMatch && assignMatch[1]) {
-        const wanted = assignMatch[1].trim().toLowerCase();
-        const found = employees.value.find(
-            (e) => e.username.toLowerCase().includes(wanted) || wanted.includes(e.username.toLowerCase())
-        );
-        if (found && !form.assigned_to_ids.includes(found.id)) {
-            form.assigned_to_ids.push(found.id);
-        }
-    }
-
-    voiceState.value = "idle";
-    voiceMessage.value = "Texte reconnu. Vérifiez les champs avant d'enregistrer.";
-};
-
-const applyVoiceTranscript = () => {
-    if (voiceTranscript.value.trim()) {
-        applyVoiceCommand(voiceTranscript.value.trim());
-    }
-};
-
-const toggleVoice = () => {
-    if (voiceState.value === "listening") {
-        stopVoice();
-    } else {
-        startVoice();
-    }
-};
+    return "";
+});
 
 // ======================================================
 // ERREURS
@@ -909,50 +874,33 @@ onMounted(async()=>{
 
 
 
-            <div class="voice-panel">
+            <p
+                v-if="dictationHint"
+                class="dictation-hint"
+                :class="speech.state.value"
+            >
+                <Mic :size="13" />
+                {{ dictationHint }}
+            </p>
+
+            <p v-if="!speech.supported" class="dictation-hint error">
+                Ce navigateur ne prend pas en charge la dictée vocale. La saisie manuelle reste disponible.
+            </p>
+
+
+            <div class="label-row">
+                <label>Titre *</label>
                 <button
                     type="button"
-                    class="voice-btn"
-                    :class="voiceState"
-                    @click="toggleVoice"
-                    :disabled="voiceState === 'processing'"
+                    class="field-mic"
+                    :class="{ active: dictationActive('title') }"
+                    :disabled="!speech.supported"
+                    title="Dicter le titre"
+                    @click="toggleDictation('title')"
                 >
-                    <Mic v-if="voiceState === 'idle' || voiceState === 'listening'" :size="16" />
-                    <MicOff v-else-if="voiceState === 'denied'" :size="16" />
-                    <LoaderCircle v-else :size="16" class="spin" />
-                    <span>{{ voiceLabels[voiceState] }}</span>
+                    <Mic :size="13" />
                 </button>
-
-                <p v-if="voiceMessage" class="voice-message" :class="voiceState">
-                    {{ voiceMessage }}
-                </p>
-
-                <textarea
-                    v-if="voiceTranscript"
-                    v-model="voiceTranscript"
-                    class="voice-transcript"
-                    rows="2"
-                    placeholder="Texte reconnu"
-                />
-
-                <button
-                    v-if="voiceTranscript"
-                    type="button"
-                    class="voice-apply"
-                    @click="applyVoiceTranscript"
-                >
-                    Appliquer la transcription
-                </button>
-
-                <p v-if="!voiceSupported" class="voice-message error">
-                    Ce navigateur ne prend pas en charge la reconnaissance vocale. Utilisez la saisie manuelle.
-                </p>
             </div>
-
-
-            <label>
-                Titre *
-            </label>
 
 
             <input
@@ -980,9 +928,19 @@ onMounted(async()=>{
 
 
 
-            <label>
-                Description
-            </label>
+            <div class="label-row">
+                <label>Description</label>
+                <button
+                    type="button"
+                    class="field-mic"
+                    :class="{ active: dictationActive('description') }"
+                    :disabled="!speech.supported"
+                    title="Dicter la description"
+                    @click="toggleDictation('description')"
+                >
+                    <Mic :size="13" />
+                </button>
+            </div>
 
 
             <textarea
@@ -1020,10 +978,20 @@ onMounted(async()=>{
 
                 <div>
 
-
-                    <label>
-                        Projet
-                    </label>
+                    <div class="label-row">
+                        <label>Projet</label>
+                        <button
+                            v-if="!defaultProject"
+                            type="button"
+                            class="field-mic"
+                            :class="{ active: dictationActive('project') }"
+                            :disabled="!speech.supported"
+                            title="Dicter le nom du projet"
+                            @click="toggleDictation('project')"
+                        >
+                            <Mic :size="13" />
+                        </button>
+                    </div>
 
 
 
@@ -1095,10 +1063,19 @@ onMounted(async()=>{
 
                 <div>
 
-
-                    <label>
-                        Catégorie
-                    </label>
+                    <div class="label-row">
+                        <label>Catégorie</label>
+                        <button
+                            type="button"
+                            class="field-mic"
+                            :class="{ active: dictationActive('category') }"
+                            :disabled="!speech.supported"
+                            title="Dicter le nom de la catégorie"
+                            @click="toggleDictation('category')"
+                        >
+                            <Mic :size="13" />
+                        </button>
+                    </div>
 
 
 
@@ -1171,13 +1148,25 @@ onMounted(async()=>{
                 </h4>
 
 
-                <input
+                <div class="label-row">
+                    <input
 
-                    v-model="newProject.name"
+                        v-model="newProject.name"
 
-                    placeholder="Nom du projet"
+                        placeholder="Nom du projet"
 
-                />
+                    />
+                    <button
+                        type="button"
+                        class="field-mic"
+                        :class="{ active: dictationActive('newProjectName') }"
+                        :disabled="!speech.supported"
+                        title="Dicter le nom du projet"
+                        @click="toggleDictation('newProjectName')"
+                    >
+                        <Mic :size="13" />
+                    </button>
+                </div>
 
 
 
@@ -1231,13 +1220,25 @@ onMounted(async()=>{
 
 
 
-                <input
+                <div class="label-row">
+                    <input
 
-                    v-model="newCategory.name"
+                        v-model="newCategory.name"
 
-                    placeholder="Nom de la catégorie"
+                        placeholder="Nom de la catégorie"
 
-                />
+                    />
+                    <button
+                        type="button"
+                        class="field-mic"
+                        :class="{ active: dictationActive('newCategoryName') }"
+                        :disabled="!speech.supported"
+                        title="Dicter le nom de la catégorie"
+                        @click="toggleDictation('newCategoryName')"
+                    >
+                        <Mic :size="13" />
+                    </button>
+                </div>
 
 
 
@@ -1279,9 +1280,19 @@ onMounted(async()=>{
                 <Users :size="18" class="section-icon" /> Assignation
             </h3>
 
-            <label>
-                Employés assignés
-            </label>
+            <div class="label-row">
+                <label>Employés assignés</label>
+                <button
+                    type="button"
+                    class="field-mic"
+                    :class="{ active: dictationActive('assignee') }"
+                    :disabled="!speech.supported || !employees.length"
+                    title="Dicter le nom d'un employé"
+                    @click="toggleDictation('assignee')"
+                >
+                    <Mic :size="13" />
+                </button>
+            </div>
 
             <div
                 v-if="employees.length"
@@ -1335,6 +1346,16 @@ onMounted(async()=>{
 
             <h3>
                 <Flag :size="18" class="section-icon" /> Priorité
+                <button
+                    type="button"
+                    class="field-mic"
+                    :class="{ active: dictationActive('priority') }"
+                    :disabled="!speech.supported"
+                    title="Dicter la priorité (ex : élevée, urgente, faible)"
+                    @click="toggleDictation('priority')"
+                >
+                    <Mic :size="13" />
+                </button>
             </h3>
 
 
@@ -1394,9 +1415,19 @@ onMounted(async()=>{
 
                 <div>
 
-                    <label>
-                        Date limite
-                    </label>
+                    <div class="label-row">
+                        <label>Date limite</label>
+                        <button
+                            type="button"
+                            class="field-mic"
+                            :class="{ active: dictationActive('due_date') }"
+                            :disabled="!speech.supported"
+                            title="Dicter l'échéance (ex : demain, vendredi, dans 3 jours)"
+                            @click="toggleDictation('due_date')"
+                        >
+                            <Mic :size="13" />
+                        </button>
+                    </div>
 
 
                     <input
@@ -2362,100 +2393,78 @@ textarea {
 
 <style scoped>
 
-.voice-panel {
-    margin-bottom: 18px;
-    padding: 14px;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: var(--surface-2);
+.label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
 }
 
-.voice-btn {
+.label-row label {
+    margin-bottom: 0;
+}
+
+.label-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.field-mic {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 9px 14px;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+    transition: background .2s, color .2s, border-color .2s, box-shadow .2s;
+}
+
+.field-mic:hover:not(:disabled) {
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+
+.field-mic.active {
+    background: #ef4444;
+    border-color: #ef4444;
+    color: white;
+    animation: mic-pulse 1.2s ease-in-out infinite;
+}
+
+.field-mic:disabled {
+    opacity: .4;
+    cursor: not-allowed;
+}
+
+@keyframes mic-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, .45); }
+    50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+
+.dictation-hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 14px;
+    padding: 9px 12px;
     border-radius: 10px;
     border: 1px solid var(--accent-border);
     background: var(--accent-soft);
-    color: var(--text-h);
-    font-family: inherit;
-    font-size: 13px;
+    color: var(--accent);
+    font-size: 12px;
     font-weight: 600;
-    cursor: pointer;
-    transition: background .2s, border-color .2s;
 }
 
-.voice-btn:hover {
-    background: var(--accent);
-    color: white;
-}
-
-.voice-btn.listening {
-    background: var(--danger, #ef4444);
-    border-color: var(--danger, #ef4444);
-    color: white;
-}
-
-.voice-btn.denied,
-.voice-btn.error {
-    background: rgba(239, 68, 68, .12);
+.dictation-hint.error,
+.dictation-hint.denied {
     border-color: rgba(239, 68, 68, .4);
+    background: rgba(239, 68, 68, .1);
     color: #f87171;
-}
-
-.voice-btn:disabled {
-    opacity: .7;
-    cursor: wait;
-}
-
-.spin {
-    animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-    to { transform: rotate(360deg); }
-}
-
-.voice-message {
-    margin: 10px 0 0;
-    font-size: 12px;
-    color: var(--text);
-}
-
-.voice-message.error,
-.voice-message.denied {
-    color: #f87171;
-}
-
-.voice-transcript {
-    width: 100%;
-    margin-top: 10px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text-h);
-    font-family: inherit;
-    font-size: 13px;
-    resize: vertical;
-}
-
-.voice-apply {
-    margin-top: 10px;
-    padding: 8px 14px;
-    border-radius: 8px;
-    border: none;
-    background: var(--accent);
-    color: white;
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-}
-
-.voice-apply:hover {
-    background: var(--accent-strong);
 }
 
 </style>

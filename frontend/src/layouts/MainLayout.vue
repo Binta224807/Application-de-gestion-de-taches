@@ -71,9 +71,23 @@ import Starfield from '../components/Starfield.vue';
 import Navbar from "../components/Navbar.vue";
 import { loadSpaces } from "../services/space";
 
+const spaceError = ref("");
+
 onMounted(() => {
     if (localStorage.getItem("access")) {
-        loadSpaces().catch(() => {});
+        loadSpaces().catch((error) => {
+            spaceError.value =
+                error.response?.data?.detail ||
+                error.response?.data?.error ||
+                "Impossible de charger les espaces de travail.";
+        });
+    }
+});
+
+watch(spaceError, (message) => {
+    if (message) {
+        window.alert(message);
+        spaceError.value = "";
     }
 });
 

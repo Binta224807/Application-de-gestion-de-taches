@@ -73,6 +73,18 @@
     <!-- ============================= -->
 
     <div
+        v-else-if="loadError"
+        class="empty-state"
+    >
+
+        <h2>Impossible de charger les tâches</h2>
+
+        <p>{{ loadError }}</p>
+
+    </div>
+
+
+    <div
         v-else
         class="tasks-list stagger"
     >
@@ -146,6 +158,7 @@ import { Plus } from "lucide-vue-next";
 // =======================================================
 
 const loading = ref(true);
+const loadError = ref("");
 const tasks = ref([]);
 
 const selectedTask = ref(null);
@@ -207,6 +220,7 @@ const loadTasks = async () => {
     try {
 
         loading.value = true;
+        loadError.value = "";
 
         const response = await api.get("tasks/");
 
@@ -219,6 +233,11 @@ const loadTasks = async () => {
         console.error(
             error.response?.data || error
         );
+
+        loadError.value =
+            error.response?.data?.detail ||
+            error.response?.data?.error ||
+            "Impossible de charger les tâches.";
 
     }
 

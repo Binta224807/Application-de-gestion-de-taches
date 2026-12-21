@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import permissions
 
 from .models import UserRole, Company
@@ -36,34 +37,52 @@ def is_company_member(user, company):
 
         return False
 
-    profile = get_user_profile(user)
+    if company.owner_id == user.id:
 
-    return (
-        company.owner_id == user.id
-        or (
-            profile
-            and profile.company_id == company.id
-        )
-    )
+        return True
+
+    return company.memberships.filter(
+        user=user
+    ).exists() or getattr(get_user_profile(user), "company_id", None) == company.id
+
+
+def get_company_membership(user, company):
+
+    if not company or not user or not user.is_authenticated:
+
+        return None
+
+    return company.memberships.filter(
+        user=user
+    ).first()
 
 
 def is_org_admin(user, company):
 
     """
-    Administrateur d'une organisation : propriétaire,
-    membre marqué admin, ou rôle hérité 'ceo'.
+    Administrateur d'une organisation : propriétaire
+    ou membre explicitement autorisé.
     """
 
     if not is_company_member(user, company):
 
         return False
 
+    membership = get_company_membership(user, company)
     profile = get_user_profile(user)
 
     return (
         company.owner_id == user.id
-        or (
+        or bool(
+            membership
+            and (
+                membership.is_admin
+                or membership.title == "Administrateur"
+            )
+        )
+        or bool(
             profile
+            and profile.company_id == company.id
             and (
                 profile.is_admin
                 or profile.role == UserRole.CEO
@@ -116,9 +135,17 @@ def resolve_space(request):
 
             return None, False
 
-        if is_company_member(request.user, company):
+        companies = Company.objects.filter(
+            Q(owner=request.user)
+            | Q(memberships__user=request.user)
+            | Q(pk=get_user_company(request.user).pk if get_user_company(request.user) else None)
+        ).distinct()
 
-            return company, True
+        for company in companies:
+
+            if is_company_member(request.user, company):
+
+                return company, True
 
         return None, False
 

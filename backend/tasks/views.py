@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.db.models import Avg, Count, Q
 from django.utils import timezone
 
@@ -25,6 +26,7 @@ from .models import (
     Notification,
     Comment,
     Company,
+    CompanyMember,
     UserProfile,
     UserRole,
     TaskStatus,
@@ -37,6 +39,7 @@ from .permissions import (
     is_ceo,
     is_org_admin,
     is_company_member,
+    get_company_membership,
     resolve_space,
     get_user_company,
     IsCEOOrAdmin,
@@ -333,13 +336,22 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
         return Company.objects.filter(
             Q(owner=user)
+            | Q(memberships__user=user)
             | Q(employees__user=user)
         ).distinct()
 
+    @transaction.atomic
     def perform_create(self, serializer):
 
         company = serializer.save(
             owner=self.request.user
+        )
+
+        CompanyMember.objects.create(
+            company=company,
+            user=self.request.user,
+            is_admin=True,
+            title=self.request.data.get("title") or "Administrateur",
         )
 
         profile, _ = UserProfile.objects.get_or_create(
@@ -348,10 +360,7 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
         profile.company = company
         profile.is_admin = True
-        profile.title = (
-            self.request.data.get("title")
-            or "Administrateur"
-        )
+        profile.title = self.request.data.get("title") or "Administrateur"
         profile.save(
             update_fields=[
                 "company",
@@ -433,22 +442,22 @@ class CompanyViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+        CompanyMember.objects.update_or_create(
+            company=company,
+            user=request.user,
+            defaults={
+                "is_admin": False,
+                "title": request.data.get("title") or "Membre",
+            },
+        )
+
         profile, _ = UserProfile.objects.get_or_create(
             user=request.user
         )
 
-        if profile.company_id == company.id:
-
-            return Response(
-                {"error": "Vous êtes déjà membre."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
         profile.company = company
         profile.is_admin = False
-        profile.title = (
-            request.data.get("title") or "Membre"
-        )
+        profile.title = request.data.get("title") or "Membre"
         profile.save(
             update_fields=[
                 "company",
@@ -480,6 +489,12 @@ class CompanyViewSet(viewsets.ModelViewSet):
                 {"error": "Le propriétaire ne peut pas quitter son organisation."},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        membership = get_company_membership(request.user, profile.company)
+
+        if membership:
+
+            membership.delete()
 
         profile.company = None
         profile.is_admin = False
@@ -527,22 +542,38 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
         if request.method == "GET":
 
-            members = UserProfile.objects.filter(
-                company=company
-            ).select_related("user")
+            profiles = list(
+                UserProfile.objects.filter(
+                    Q(company=company) | Q(user__company_memberships__company=company)
+                ).select_related("user").distinct()
+            )
+            memberships = {
+                membership.user_id: membership
+                for membership in CompanyMember.objects.filter(
+                    company=company
+                )
+            }
 
             return Response([
                 {
-                    "id": m.user.id,
-                    "profile_id": m.id,
-                    "username": m.user.username,
-                    "email": m.user.email,
-                    "title": m.title,
-                    "is_admin": m.is_admin,
-                    "role": m.role,
-                    "is_owner": company.owner_id == m.user.id,
+                    "id": profile.user.id,
+                    "profile_id": profile.id,
+                    "username": profile.user.username,
+                    "email": profile.user.email,
+                    "title": (
+                        memberships.get(profile.user_id).title
+                        if profile.user_id in memberships
+                        else profile.title
+                    ),
+                    "is_admin": (
+                        memberships[profile.user_id].is_admin
+                        if profile.user_id in memberships
+                        else profile.is_admin
+                    ),
+                    "role": profile.role,
+                    "is_owner": company.owner_id == profile.user.id,
                 }
-                for m in members
+                for profile in profiles
             ])
 
         if not is_org_admin(request.user, company):
@@ -581,17 +612,19 @@ class CompanyViewSet(viewsets.ModelViewSet):
                 password=password
             )
 
+            membership = CompanyMember.objects.create(
+                user=member_user,
+                company=company,
+                is_admin=bool(request.data.get("is_admin")),
+                title=request.data.get("title") or "Membre",
+            )
+
             profile = UserProfile.objects.create(
                 user=member_user,
                 company=company,
                 role=UserRole.EMPLOYEE,
-                is_admin=bool(
-                    request.data.get("is_admin")
-                ),
-                title=(
-                    request.data.get("title")
-                    or "Membre"
-                )
+                is_admin=membership.is_admin,
+                title=membership.title,
             )
 
             return Response({
@@ -623,16 +656,19 @@ class CompanyViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if "title" in request.data:
+        membership = CompanyMember.objects.filter(
+            company=company,
+            user=member.user,
+        ).first()
 
-            member.title = request.data["title"]
+        if membership:
 
-        if "is_admin" in request.data:
+            membership.title = request.data.get("title", membership.title)
+            membership.is_admin = bool(request.data.get("is_admin", membership.is_admin))
+            membership.save(update_fields=["title", "is_admin"])
 
-            member.is_admin = bool(
-                request.data["is_admin"]
-            )
-
+        member.title = membership.title if membership else request.data.get("title", member.title)
+        member.is_admin = membership.is_admin if membership else bool(request.data.get("is_admin", member.is_admin))
         member.save(update_fields=["title", "is_admin"])
 
         return Response({
@@ -660,8 +696,19 @@ class EmployeeListAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        member_ids = set(
+            CompanyMember.objects.filter(
+                company=company
+            ).values_list("user_id", flat=True)
+        )
+        member_ids.update(
+            UserProfile.objects.filter(
+                company=company
+            ).values_list("user_id", flat=True)
+        )
+
         employees = User.objects.filter(
-            profile__company=company
+            id__in=member_ids
         ).select_related("profile")
 
         serializer = UserSerializer(employees, many=True)
@@ -833,6 +880,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
         return obj
 
+    @transaction.atomic
     def perform_create(self, serializer):
 
         from .permissions import can_create_project
@@ -1326,6 +1374,7 @@ class TaskViewSet(viewsets.ModelViewSet):
 
         return super().create(request, *args, **kwargs)
 
+    @transaction.atomic
     def perform_create(self, serializer):
 
         company, _ = resolve_space(self.request)
@@ -1342,6 +1391,7 @@ class TaskViewSet(viewsets.ModelViewSet):
                 self.request.user
             )
 
+    @transaction.atomic
     def perform_update(self, serializer):
 
         task = self.get_object()
@@ -1692,6 +1742,17 @@ class RegisterView(APIView):
             title=title or "Membre"
         )
 
+        if company:
+
+            CompanyMember.objects.update_or_create(
+                company=company,
+                user=user,
+                defaults={
+                    "is_admin": is_admin,
+                    "title": title or "Membre",
+                },
+            )
+
         return Response(
             {
                 "message": "Compte créé avec succès.",
@@ -1727,16 +1788,36 @@ class MeAPIView(APIView):
             "is_admin": True,
         }]
 
-        company = profile.company if profile else None
+        company_ids = set(
+            Company.objects.filter(
+                Q(owner=user)
+                | Q(memberships__user=user)
+                | Q(employees__user=user)
+            ).values_list("id", flat=True)
+        )
 
-        if company:
+        company_ids.update(
+            CompanyMember.objects.filter(
+                user=user
+            ).values_list("company_id", flat=True)
+        )
 
+        companies = Company.objects.filter(
+            id__in=company_ids
+        )
+
+        for company in companies:
+
+            membership = get_company_membership(user, company)
+            profile = getattr(user, "profile", None)
+
+            title = membership.title if membership else (profile.title if profile and profile.company_id == company.id else "")
             spaces.append({
                 "id": company.id,
                 "type": "organization",
                 "name": company.name,
                 "kind": company.kind,
-                "title": profile.title,
+                "title": title,
                 "is_admin": is_org_admin(user, company),
                 "invite_code": (
                     company.invite_code
@@ -1752,11 +1833,17 @@ class MeAPIView(APIView):
             "first_name": user.first_name,
             "last_name": user.last_name,
             "title": profile.title if profile else "",
-            "is_admin": (
-                is_org_admin(user, company)
-                if company else False
+            "is_admin": any(
+                space.get("type") == "organization" and space.get("is_admin")
+                for space in spaces
             ),
-            "company_id": company.id if company else None,
+            "company_id": (
+                profile.company_id
+                if profile and profile.company_id
+                else CompanyMember.objects.filter(user=user)
+                .values_list("company_id", flat=True)
+                .first()
+            ),
             "spaces": spaces,
         })
 

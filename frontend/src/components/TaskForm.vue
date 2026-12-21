@@ -12,6 +12,9 @@ import {
     Settings2,
     Check,
     X,
+    Mic,
+    MicOff,
+    LoaderCircle,
 } from "lucide-vue-next";
 
 
@@ -174,6 +177,185 @@ const newCategory = reactive({
 });
 
 
+
+// ======================================================
+// SAISIE VOCALE
+// ======================================================
+
+const voiceSupported = ref(
+    typeof window !== "undefined" &&
+    ("SpeechRecognition" in window || "webkitSpeechRecognition" in window)
+);
+
+const voiceState = ref("idle"); // idle | listening | processing | error | denied
+const voiceMessage = ref("");
+const voiceTranscript = ref("");
+let recognition = null;
+
+const voiceLabels = {
+    idle: "Dictée vocale",
+    listening: "Écoute en cours…",
+    processing: "Transcription en cours…",
+    error: "Erreur de reconnaissance",
+    denied: "Permission microphone refusée",
+};
+
+const stopVoice = () => {
+    if (recognition) {
+        recognition.stop();
+    }
+};
+
+const startVoice = () => {
+    if (!voiceSupported.value) {
+        voiceState.value = "error";
+        voiceMessage.value =
+            "La reconnaissance vocale n'est pas prise en charge par ce navigateur.";
+        return;
+    }
+
+    const SpeechRecognition =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    recognition = new SpeechRecognition();
+    recognition.lang = "fr-FR";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+
+    voiceState.value = "listening";
+    voiceMessage.value = "";
+    voiceTranscript.value = "";
+
+    recognition.onresult = (event) => {
+        const transcript = Array.from(event.results)
+            .map((result) => result[0].transcript)
+            .join(" ")
+            .trim();
+
+        voiceTranscript.value = transcript;
+
+        if (event.results[event.results.length - 1].isFinal) {
+            voiceState.value = "processing";
+            applyVoiceCommand(transcript);
+        }
+    };
+
+    recognition.onerror = (event) => {
+        voiceState.value =
+            event.error === "not-allowed" || event.error === "service-not-allowed"
+                ? "denied"
+                : "error";
+
+        voiceMessage.value =
+            voiceState.value === "denied"
+                ? "Autorisez le microphone pour utiliser la dictée vocale."
+                : "La reconnaissance vocale a échoué. Vous pouvez continuer à saisir manuellement.";
+    };
+
+    recognition.onend = () => {
+        if (voiceState.value === "listening") {
+            voiceState.value = "idle";
+        }
+    };
+
+    recognition.start();
+};
+
+const applyVoiceCommand = (text) => {
+    const lower = text.toLowerCase();
+
+    // Titre : « crée une tâche intitulée X » ou « tâche X »
+    const titleMatch = lower.match(
+        /(?:tâche|tache|crée|cree)[\s\S]*?(?:intitulée|intitulee|nommée|nommee|appelée|appelee|:)\s+(.+?)(?=,| assigne| priorité| priorite| échéance| echeance| projet| description|$)/i
+    );
+
+    if (titleMatch && titleMatch[1]) {
+        form.title = titleMatch[1].trim();
+    } else if (!form.title.trim()) {
+        form.title = text.trim();
+    }
+
+    // Description : « description ... »
+    const descMatch = lower.match(/description\s*[:\-]?\s*(.+?)(?=,| priorité| priorite| échéance| echeance| projet|$)/i);
+    if (descMatch && descMatch[1]) {
+        form.description = descMatch[1].trim();
+    }
+
+    // Priorité
+    if (/priorité\s+(?:faible|basse)/i.test(lower) || /priorité faible/i.test(lower)) {
+        form.priority = "low";
+    } else if (/priorité\s+(?:moyenne|moyen)/i.test(lower) || /priorité moyenne/i.test(lower)) {
+        form.priority = "medium";
+    } else if (/priorité\s+(?:élevée|elevee|haute)/i.test(lower) || /priorité élevée/i.test(lower)) {
+        form.priority = "high";
+    } else if (/priorité\s+(?:urgente|urgent)/i.test(lower) || /priorité urgente/i.test(lower)) {
+        form.priority = "urgent";
+    }
+
+    // Échéance relative simple
+    const today = new Date();
+    if (/aujourd'hui|aujourd hui|today/i.test(lower)) {
+        form.due_date = today.toISOString().slice(0, 10);
+    } else if (/demain|tomorrow/i.test(lower)) {
+        today.setDate(today.getDate() + 1);
+        form.due_date = today.toISOString().slice(0, 10);
+    } else {
+        const weekdayMatch = lower.match(/(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)/i);
+        if (weekdayMatch) {
+            const days = {
+                lundi: 1, mardi: 2, mercredi: 3, jeudi: 4,
+                vendredi: 5, samedi: 6, dimanche: 0,
+            };
+            const target = days[weekdayMatch[0].toLowerCase()];
+            const current = today.getDay();
+            let diff = (target - current + 7) % 7;
+            if (diff === 0) diff = 7;
+            today.setDate(today.getDate() + diff);
+            form.due_date = today.toISOString().slice(0, 10);
+        }
+    }
+
+    // Projet : « dans le projet X »
+    const projectMatch = lower.match(/(?:dans le projet|projet)\s+(.+?)(?=,|$)/i);
+    if (projectMatch && projectMatch[1]) {
+        const wanted = projectMatch[1].trim().toLowerCase();
+        const found = projects.value.find(
+            (p) => p.name.toLowerCase().includes(wanted) || wanted.includes(p.name.toLowerCase())
+        );
+        if (found) {
+            form.project = found.id;
+        }
+    }
+
+    // Assignation : « assigne-la à X » — on tente de matcher un employé
+    const assignMatch = lower.match(/assigne(?:-la)?\s+(?:à|a)\s+(.+?)(?=,| priorité| priorite| échéance| echeance| projet|$)/i);
+    if (assignMatch && assignMatch[1]) {
+        const wanted = assignMatch[1].trim().toLowerCase();
+        const found = employees.value.find(
+            (e) => e.username.toLowerCase().includes(wanted) || wanted.includes(e.username.toLowerCase())
+        );
+        if (found && !form.assigned_to_ids.includes(found.id)) {
+            form.assigned_to_ids.push(found.id);
+        }
+    }
+
+    voiceState.value = "idle";
+    voiceMessage.value = "Texte reconnu. Vérifiez les champs avant d'enregistrer.";
+};
+
+const applyVoiceTranscript = () => {
+    if (voiceTranscript.value.trim()) {
+        applyVoiceCommand(voiceTranscript.value.trim());
+    }
+};
+
+const toggleVoice = () => {
+    if (voiceState.value === "listening") {
+        stopVoice();
+    } else {
+        startVoice();
+    }
+};
 
 // ======================================================
 // ERREURS
@@ -725,6 +907,47 @@ onMounted(async()=>{
                 <FileText :size="18" class="section-icon" /> Informations
             </h3>
 
+
+
+            <div class="voice-panel">
+                <button
+                    type="button"
+                    class="voice-btn"
+                    :class="voiceState"
+                    @click="toggleVoice"
+                    :disabled="voiceState === 'processing'"
+                >
+                    <Mic v-if="voiceState === 'idle' || voiceState === 'listening'" :size="16" />
+                    <MicOff v-else-if="voiceState === 'denied'" :size="16" />
+                    <LoaderCircle v-else :size="16" class="spin" />
+                    <span>{{ voiceLabels[voiceState] }}</span>
+                </button>
+
+                <p v-if="voiceMessage" class="voice-message" :class="voiceState">
+                    {{ voiceMessage }}
+                </p>
+
+                <textarea
+                    v-if="voiceTranscript"
+                    v-model="voiceTranscript"
+                    class="voice-transcript"
+                    rows="2"
+                    placeholder="Texte reconnu"
+                />
+
+                <button
+                    v-if="voiceTranscript"
+                    type="button"
+                    class="voice-apply"
+                    @click="applyVoiceTranscript"
+                >
+                    Appliquer la transcription
+                </button>
+
+                <p v-if="!voiceSupported" class="voice-message error">
+                    Ce navigateur ne prend pas en charge la reconnaissance vocale. Utilisez la saisie manuelle.
+                </p>
+            </div>
 
 
             <label>
@@ -2133,6 +2356,106 @@ textarea {
 
     }
 
+}
+
+</style>
+
+<style scoped>
+
+.voice-panel {
+    margin-bottom: 18px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface-2);
+}
+
+.voice-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--text-h);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .2s, border-color .2s;
+}
+
+.voice-btn:hover {
+    background: var(--accent);
+    color: white;
+}
+
+.voice-btn.listening {
+    background: var(--danger, #ef4444);
+    border-color: var(--danger, #ef4444);
+    color: white;
+}
+
+.voice-btn.denied,
+.voice-btn.error {
+    background: rgba(239, 68, 68, .12);
+    border-color: rgba(239, 68, 68, .4);
+    color: #f87171;
+}
+
+.voice-btn:disabled {
+    opacity: .7;
+    cursor: wait;
+}
+
+.spin {
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+.voice-message {
+    margin: 10px 0 0;
+    font-size: 12px;
+    color: var(--text);
+}
+
+.voice-message.error,
+.voice-message.denied {
+    color: #f87171;
+}
+
+.voice-transcript {
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-h);
+    font-family: inherit;
+    font-size: 13px;
+    resize: vertical;
+}
+
+.voice-apply {
+    margin-top: 10px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: none;
+    background: var(--accent);
+    color: white;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.voice-apply:hover {
+    background: var(--accent-strong);
 }
 
 </style>

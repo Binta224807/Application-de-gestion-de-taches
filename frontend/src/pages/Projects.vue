@@ -13,6 +13,7 @@ const router = useRouter();
 
 const projects = ref([]);
 const loading = ref(true);
+const loadError = ref("");
 
 // Création : libre en espace personnel, réservée
 // aux admins en organisation
@@ -200,10 +201,15 @@ const resetFilters = () => {
 const loadProjects = async () => {
     try {
         loading.value = true;
+        loadError.value = "";
         const response = await api.get("projects/");
         projects.value = response.data;
     } catch (error) {
         console.error(error);
+        loadError.value =
+            error.response?.data?.detail ||
+            error.response?.data?.error ||
+            "Impossible de charger les projets.";
     } finally {
         loading.value = false;
     }
@@ -240,9 +246,12 @@ const createProject = async () => {
         showForm.value = false;
         router.push(`/projects/${data.id}`);
     } catch (error) {
+        const data = error.response?.data;
+
         formError.value =
-            error.response?.data?.name?.[0] ||
-            error.response?.data?.error ||
+            data?.name?.[0] ||
+            data?.detail ||
+            data?.error ||
             "Erreur lors de la création.";
     } finally {
         saving.value = false;
@@ -299,6 +308,15 @@ onMounted(loadProjects);
     <div v-if="loading" class="loading">
         <div class="loading-dots"><span></span><span></span><span></span></div>
     </div>
+
+
+    <template v-else-if="loadError">
+        <div class="empty">
+            <FolderKanban :size="44" />
+            <h2>Impossible de charger les projets</h2>
+            <p>{{ loadError }}</p>
+        </div>
+    </template>
 
 
     <template v-else>

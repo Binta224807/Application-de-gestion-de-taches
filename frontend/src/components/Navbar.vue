@@ -148,6 +148,7 @@ import { useRouter } from "vue-router";
 import { useSearch } from "../components/useSearch";
 
 import api from "../services/api";
+import { resetSpace } from "../services/space";
 
 import {
     Menu,
@@ -305,6 +306,8 @@ const logout = () => {
     localStorage.removeItem("company_id");
     localStorage.removeItem("company_name");
     localStorage.removeItem("active_space");
+
+    resetSpace();
 
     isAuthenticated.value = false;
 

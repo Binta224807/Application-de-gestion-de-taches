@@ -7,14 +7,46 @@ const api = axios.create({
   },
 });
 
+let refreshPromise = null;
+
+function getToken() {
+  return (
+    localStorage.getItem("access") ||
+    localStorage.getItem("access_token")
+  );
+}
+
+function setTokens(access, refresh) {
+  localStorage.setItem("access", access);
+  localStorage.setItem("refresh", refresh);
+}
+
+function clearTokens() {
+  localStorage.removeItem("access");
+  localStorage.removeItem("refresh");
+  localStorage.removeItem("access_token");
+  localStorage.removeItem("refresh_token");
+}
+
+async function refreshAccessToken() {
+  const refresh = localStorage.getItem("refresh");
+
+  if (!refresh) {
+    return null;
+  }
+
+  const { data } = await axios.post("/api/auth/refresh/", {
+    refresh,
+  });
+
+  setTokens(data.access, data.refresh || refresh);
+
+  return data.access;
+}
+
 api.interceptors.request.use(
   (config) => {
-    const token =
-      localStorage.getItem("access") ||
-      localStorage.getItem("access_token");
-
-    console.log("URL :", config.url);
-    console.log("TOKEN :", token);
+    const token = getToken();
 
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
@@ -31,8 +63,41 @@ api.interceptors.request.use(
 
     return config;
   },
-  (error) => {
-    return Promise.reject(error);
+  (error) => Promise.reject(error)
+);
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const originalRequest = error.config;
+
+    if (
+      error.response?.status !== 401 ||
+      originalRequest?.url?.includes("auth/") ||
+      originalRequest?._retry
+    ) {
+      return Promise.reject(error);
+    }
+
+    originalRequest._retry = true;
+
+    try {
+      refreshPromise = refreshPromise || refreshAccessToken();
+      const access = await refreshPromise;
+      refreshPromise = null;
+
+      if (!access) {
+        return Promise.reject(error);
+      }
+
+      originalRequest.headers.Authorization = `Bearer ${access}`;
+      return api(originalRequest);
+    } catch (refreshError) {
+      refreshPromise = null;
+      clearTokens();
+      window.location.href = "/login";
+      return Promise.reject(refreshError);
+    }
   }
 );
 

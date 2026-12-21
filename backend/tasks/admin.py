@@ -9,6 +9,7 @@ from .models import (
     Notification,
     Comment,
     Company,
+    CompanyMember,
     UserProfile,
 )
 
@@ -36,6 +37,15 @@ class CompanyAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
+
+
+@admin.register(CompanyMember)
+class CompanyMemberAdmin(admin.ModelAdmin):
+
+    list_display = ("user", "company", "title", "is_admin", "created_at")
+    list_filter = ("is_admin", "company")
+    search_fields = ("user__username", "company__name", "title")
+    readonly_fields = ("created_at",)
 
 
 # ============================================================

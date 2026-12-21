@@ -176,6 +176,69 @@ class Company(models.Model):
 # ============================================================
 
 
+class CompanyMember(models.Model):
+
+    company = models.ForeignKey(
+
+        Company,
+
+        on_delete=models.CASCADE,
+
+        related_name="memberships"
+
+    )
+
+    user = models.ForeignKey(
+
+        settings.AUTH_USER_MODEL,
+
+        on_delete=models.CASCADE,
+
+        related_name="company_memberships"
+
+    )
+
+    title = models.CharField(
+
+        max_length=80,
+
+        blank=True,
+
+        default=""
+
+    )
+
+    is_admin = models.BooleanField(
+
+        default=False
+
+    )
+
+    created_at = models.DateTimeField(
+
+        auto_now_add=True
+
+    )
+
+    class Meta:
+
+        constraints = [
+
+            models.UniqueConstraint(
+
+                fields=["company", "user"],
+
+                name="unique_company_member"
+
+            )
+
+        ]
+
+    def __str__(self):
+
+        return f"{self.user.username} - {self.company.name}"
+
+
 class UserProfile(models.Model):
 
     user = models.OneToOneField(

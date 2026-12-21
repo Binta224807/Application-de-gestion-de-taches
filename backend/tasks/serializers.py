@@ -13,6 +13,7 @@ from .models import (
     Notification,
     Comment,
     Company,
+    CompanyMember,
     UserProfile,
 )
 
@@ -411,38 +412,43 @@ class TaskSerializer(serializers.ModelSerializer):
 
         assigned_to = data.get("assigned_to")
 
-        if company is None:
+        if company is not None:
 
-            if assigned_to:
+            member_ids = set(
+                CompanyMember.objects.filter(
+                    company=company
+                ).values_list("user_id", flat=True)
+            )
+            member_ids.add(company.owner_id)
+            member_ids.update(
+                UserProfile.objects.filter(
+                    company=company
+                ).values_list("user_id", flat=True)
+            )
 
-                for assignee in assigned_to:
-
-                    if assignee != request.user:
-
-                        raise serializers.ValidationError(
-                            "Une tâche personnelle ne peut être assignée qu'à vous-même."
-                        )
-
-            project = data.get("project")
-
-            if project and (
-                project.company is not None
-                or project.user != request.user
+            if assigned_to and any(
+                assignee.id not in member_ids
+                for assignee in assigned_to
             ):
 
                 raise serializers.ValidationError(
-                    "Le projet doit appartenir à votre espace personnel."
+                    "Les membres assignés doivent appartenir à la même organisation."
+                )
+
+            project = data.get("project")
+
+            if project and project.company_id != company.id:
+
+                raise serializers.ValidationError(
+                    "Le projet doit appartenir à la même organisation."
                 )
 
             category = data.get("category")
 
-            if category and (
-                category.company is not None
-                or category.user != request.user
-            ):
+            if category and category.company_id != company.id:
 
                 raise serializers.ValidationError(
-                    "La catégorie doit appartenir à votre espace personnel."
+                    "La catégorie doit appartenir à la même organisation."
                 )
 
             return data
@@ -451,51 +457,32 @@ class TaskSerializer(serializers.ModelSerializer):
 
             for assignee in assigned_to:
 
-                from .permissions import is_company_member
-
-                if not is_company_member(
-                    assignee, company
-                ):
+                if assignee != request.user:
 
                     raise serializers.ValidationError(
-                        "Les membres assignés doivent appartenir à la même organisation."
+                        "Une tâche personnelle ne peut être assignée qu'à vous-même."
                     )
 
         project = data.get("project")
 
-        if project and project.company != company:
+        if project and (
+            project.company is not None
+            or project.user != request.user
+        ):
 
             raise serializers.ValidationError(
-                "Le projet doit appartenir à la même organisation."
+                "Le projet doit appartenir à votre espace personnel."
             )
-
-        # Un non-admin ne peut rattacher une tâche qu'à un
-        # projet dont il est responsable, membre ou créateur
-
-        if project:
-
-            from .permissions import (
-                is_org_admin,
-                is_project_participant,
-            )
-
-            if not (
-                is_org_admin(request.user, company)
-                or is_project_participant(
-                    request.user, project
-                )
-            ):
-
-                raise serializers.ValidationError(
-                    "Vous ne participez pas à ce projet."
-                )
 
         category = data.get("category")
 
-        if category and category.company != company:
+        if category and (
+            category.company is not None
+            or category.user != request.user
+        ):
 
             raise serializers.ValidationError(
-                "La catégorie doit appartenir à la même organisation."
+                "La catégorie doit appartenir à votre espace personnel."
             )
 
         return data

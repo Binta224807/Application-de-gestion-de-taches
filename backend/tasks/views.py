@@ -296,7 +296,12 @@ def _scoped_tasks(request, include_deleted=False):
 
         return qs
 
-    return qs.filter(assigned_to=request.user)
+    return qs.filter(
+        Q(assigned_to=request.user)
+        | Q(user=request.user)
+        | Q(project__lead=request.user)
+        | Q(project__members=request.user)
+    ).distinct()
 
 
 def _get_accessible_task(request, pk, deleted=False):
@@ -476,36 +481,64 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
         profile = getattr(request.user, "profile", None)
 
-        if not profile or not profile.company:
+        target_id = request.data.get("company_id")
+
+        if target_id:
+
+            company = Company.objects.filter(
+                id=target_id
+            ).first()
+
+            if not company or not is_company_member(
+                request.user, company
+            ):
+
+                return Response(
+                    {"error": "Organisation introuvable."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+        else:
+
+            company = profile.company if profile else None
+
+        if not company:
 
             return Response(
                 {"error": "Aucune organisation."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if profile.company.owner == request.user:
+        if company.owner == request.user:
 
             return Response(
                 {"error": "Le propriétaire ne peut pas quitter son organisation."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        membership = get_company_membership(request.user, profile.company)
+        membership = get_company_membership(request.user, company)
 
-        if membership:
+        if not membership:
 
-            membership.delete()
+            return Response(
+                {"error": "Vous n'êtes pas membre de cette organisation."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-        profile.company = None
-        profile.is_admin = False
-        profile.title = ""
-        profile.save(
-            update_fields=[
-                "company",
-                "is_admin",
-                "title",
-            ]
-        )
+        membership.delete()
+
+        if profile.company_id == company.id:
+
+            profile.company = None
+            profile.is_admin = False
+            profile.title = ""
+            profile.save(
+                update_fields=[
+                    "company",
+                    "is_admin",
+                    "title",
+                ]
+            )
 
         return Response({
             "message": "Vous avez quitté l'organisation."
